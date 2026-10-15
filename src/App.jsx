@@ -8,6 +8,15 @@ import { doc, onSnapshot, setDoc, updateDoc, deleteField } from "firebase/firest
 import { recordAuditLog } from "./auditService";
 import LogHistoryView from "./LogHistoryView";
 import { compressImage, optimizeStoredImages } from "./imageUtils";
+import {
+  CUSTOM_TAX_TYPE,
+  DEFAULT_CUSTOM_TAX_LABEL,
+  hasTaxInfo,
+  partyFrom,
+  resolveTaxType,
+  taxNumber,
+  taxText,
+} from "./taxUtils";
 import "./App.css";
 
 // User-scoped localStorage helpers (UID is set inside App component via _uid)
@@ -216,52 +225,68 @@ function field(label, value, onChange, placeholder, small, listId, disabled) {
   );
 }
 
-function taxField(taxType, taxValue, onTypeChange, onValueChange) {
-  const currentType = taxType === "TRN" ? "TRN" : "GST";
+function taxField(taxType, taxLabelValue, taxValue, onTypeChange, onLabelChange, onValueChange) {
+  const currentType = resolveTaxType({ taxType });
+  const isCustom = currentType === CUSTOM_TAX_TYPE;
+  const currentLabel = isCustom
+    ? (taxLabelValue || "").trim() || DEFAULT_CUSTOM_TAX_LABEL
+    : currentType;
+  const modeOptions = [
+    { value: "GST", label: "GST" },
+    { value: "TRN", label: "TRN" },
+    { value: CUSTOM_TAX_TYPE, label: "Other" },
+  ];
   return (
     <div style={{ marginBottom: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3 }}>
         <span style={{ fontSize: 11, color: "#6b6b6b", fontWeight: 600, letterSpacing: 0.3 }}>
-          {currentType}
+          {currentLabel}
         </span>
         <div style={{ display: "inline-flex", background: "#eee", borderRadius: 4, padding: 1 }}>
-          <button
-            type="button"
-            onClick={() => onTypeChange("GST")}
-            style={{
-              border: "none",
-              padding: "2px 7px",
-              fontSize: 10,
-              fontWeight: 700,
-              borderRadius: 3,
-              cursor: "pointer",
-              background: currentType === "GST" ? "#1c1c1c" : "transparent",
-              color: currentType === "GST" ? "#fff" : "#666",
-            }}
-          >
-            GST
-          </button>
-          <button
-            type="button"
-            onClick={() => onTypeChange("TRN")}
-            style={{
-              border: "none",
-              padding: "2px 7px",
-              fontSize: 10,
-              fontWeight: 700,
-              borderRadius: 3,
-              cursor: "pointer",
-              background: currentType === "TRN" ? "#1c1c1c" : "transparent",
-              color: currentType === "TRN" ? "#fff" : "#666",
-            }}
-          >
-            TRN
-          </button>
+          {modeOptions.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => onTypeChange(opt.value)}
+              style={{
+                border: "none",
+                padding: "2px 7px",
+                fontSize: 10,
+                fontWeight: 700,
+                borderRadius: 3,
+                cursor: "pointer",
+                background: currentType === opt.value ? "#1c1c1c" : "transparent",
+                color: currentType === opt.value ? "#fff" : "#666",
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
+      {isCustom && (
+        <input
+          value={taxLabelValue || ""}
+          placeholder="Tax type (e.g. NTN, VAT)"
+          onChange={(e) => onLabelChange(e.target.value)}
+          style={{
+            display: "block",
+            width: "100%",
+            padding: "5px 8px",
+            marginBottom: 4,
+            fontSize: 12,
+            border: "1px solid #d4d4d4",
+            borderRadius: 5,
+            outline: "none",
+            fontFamily: "inherit",
+            boxSizing: "border-box",
+            backgroundColor: "#fff",
+          }}
+        />
+      )}
       <input
         value={taxValue || ""}
-        placeholder={`Enter ${currentType} number`}
+        placeholder={`Enter ${currentLabel} number`}
         onChange={(e) => onValueChange(e.target.value)}
         style={{
           display: "block",
@@ -440,6 +465,7 @@ const DEFAULT_BUYER = {
   addr1: "",
   addr2: "",
   taxType: "GST",
+  taxLabel: "",
   gst: "",
   trn: "",
   pan: "",
@@ -452,6 +478,7 @@ const DEFAULT_NOTIFY_PARTY = {
   addr1: "",
   addr2: "",
   taxType: "GST",
+  taxLabel: "",
   gst: "",
   trn: "",
   pan: "",
@@ -624,7 +651,7 @@ export default function App() {
   const [quickReference, setQuickReference] = useState("");
   const [quickTransport, setQuickTransport] = useState("");
   const [quickPacking, setQuickPacking] = useState("");
-  const [quickBuyer, setQuickBuyer] = useState({ name: "", addr1: "", addr2: "", taxType: "GST", gst: "", trn: "", pan: "", contact: "", email: "" });
+  const [quickBuyer, setQuickBuyer] = useState(DEFAULT_BUYER);
   const [quickRows, setQuickRows] = useState([{ description: "", qty: "", rate: "", per: "MTS" }]);
   const [quickVat, setQuickVat] = useState("");
   const [quickBankIndex, setQuickBankIndex] = useState("");
@@ -648,8 +675,8 @@ export default function App() {
 
   // ---------- helpers ----------
   const resetForNewDocument = (packingMode) => {
-    setBuyer({ name: "", addr1: "", addr2: "", taxType: "GST", gst: "", trn: "", pan: "", contact: "", email: "" });
-    setNotifyParty({ name: "", addr1: "", addr2: "", taxType: "GST", gst: "", trn: "", pan: "", email: "", contact: "" });
+    setBuyer(DEFAULT_BUYER);
+    setNotifyParty(DEFAULT_NOTIFY_PARTY);
     setContainers([]);
     setMeta({
       invoiceNo: "",
@@ -689,7 +716,7 @@ export default function App() {
     setQuickReference("");
     setQuickTransport("");
     setQuickPacking("");
-    setQuickBuyer({ name: "", addr1: "", addr2: "", taxType: "GST", gst: "", trn: "", pan: "", contact: "", email: "" });
+    setQuickBuyer(DEFAULT_BUYER);
     setQuickRows([{ description: "", qty: "", rate: "", per: "MTS" }]);
     setQuickVat("");
     setQuickBankIndex("");
@@ -1187,6 +1214,7 @@ export default function App() {
       logo,
       signature,
       stamp,
+      titleText: "PACKING LIST",
     };
     const saved = saveToPackingHistory(data);
     setPackingHistory(loadPackingHistory());
@@ -1212,7 +1240,7 @@ export default function App() {
         sigHeight,
         stampWidth,
         stampHeight,
-        titleText: titleText === "COMMERCIAL INVOICE" ? "PACKING LIST" : titleText,
+        titleText: "PACKING LIST",
         titleFontSize,
         titleAlign,
         titleXOffset,
@@ -1241,6 +1269,7 @@ export default function App() {
       logo,
       signature,
       stamp,
+      titleText: "PACKING LIST",
       savedAt: new Date().toISOString()
     };
     const { logo: _l, signature: _s, stamp: _st, ...cleanData } = data;
@@ -1289,6 +1318,7 @@ export default function App() {
       logo,
       signature,
       stamp,
+      titleText,
       savedAt: new Date().toISOString()
     };
     const { logo: _l, signature: _s, stamp: _st, ...cleanData } = data;
@@ -1330,36 +1360,8 @@ export default function App() {
   // ---------- Load from history ----------
   const loadInvoice = (data) => {
     setSeller(data.seller || seller);
-    if (data.buyer) {
-      const isBuyerTrn = data.buyer.taxType === "TRN" || (!!data.buyer.trn && !data.buyer.gst);
-      const taxVal = isBuyerTrn ? (data.buyer.trn || data.buyer.gst || "") : (data.buyer.gst || data.buyer.trn || "");
-      setBuyer({
-        name: data.buyer.name || "",
-        addr1: data.buyer.addr1 || "",
-        addr2: data.buyer.addr2 || "",
-        taxType: isBuyerTrn ? "TRN" : "GST",
-        trn: isBuyerTrn ? taxVal : "",
-        gst: isBuyerTrn ? "" : taxVal,
-        pan: data.buyer.pan || "",
-        contact: data.buyer.contact || "",
-        email: data.buyer.email || "",
-      });
-    }
-    if (data.notifyParty) {
-      const isNpTrn = data.notifyParty.taxType === "TRN" || (!!data.notifyParty.trn && !data.notifyParty.gst);
-      const taxVal = isNpTrn ? (data.notifyParty.trn || data.notifyParty.gst || "") : (data.notifyParty.gst || data.notifyParty.trn || "");
-      setNotifyParty({
-        name: data.notifyParty.name || "",
-        addr1: data.notifyParty.addr1 || "",
-        addr2: data.notifyParty.addr2 || "",
-        taxType: isNpTrn ? "TRN" : "GST",
-        trn: isNpTrn ? taxVal : "",
-        gst: isNpTrn ? "" : taxVal,
-        pan: data.notifyParty.pan || "",
-        email: data.notifyParty.email || "",
-        contact: data.notifyParty.contact || "",
-      });
-    }
+    if (data.buyer) setBuyer(partyFrom(data.buyer));
+    if (data.notifyParty) setNotifyParty(partyFrom(data.notifyParty));
     setContainers(data.containers || []);
     setMeta(data.meta || meta);
     setBank(data.bank || bank);
@@ -1420,7 +1422,7 @@ export default function App() {
       sigHeight,
       stampWidth,
       stampHeight,
-      titleText,
+      titleText: data.titleText || "COMMERCIAL INVOICE",
       titleFontSize,
       titleAlign,
       titleXOffset,
@@ -1631,6 +1633,16 @@ export default function App() {
       setEditingIndex(null);
     }
   }, [user]);
+
+  // Leaving packing mode must not leave the packing heading on the invoice editor
+  useEffect(() => {
+    if (isPackingMode) return;
+    setTitleText((prev) =>
+      prev === "PACKING LIST"
+        ? localStorage.getItem(_uid + "_easyinvoice_titleText") || "COMMERCIAL INVOICE"
+        : prev
+    );
+  }, [isPackingMode]);
 
   // Sync to Firebase on local changes (Monkey-patching localStorage)
   useEffect(() => {
@@ -2097,19 +2109,7 @@ export default function App() {
               <div className="quick-field" style={{ gridColumn: "1 / -1" }}><label>Consignee / Buyer</label><select value={quickBuyer.name} onChange={(e) => {
                 const selected = dlCustomers.find((customer) => customer.name === e.target.value);
                 if (selected) {
-                  const isTrn = selected.taxType === "TRN" || (!!selected.trn && !selected.gst);
-                  const taxVal = isTrn ? (selected.trn || selected.gst || selected.taxNumber || "") : (selected.gst || selected.trn || selected.taxNumber || "");
-                  setQuickBuyer({
-                    name: selected.name || "",
-                    addr1: selected.addr1 || "",
-                    addr2: selected.addr2 || "",
-                    taxType: isTrn ? "TRN" : "GST",
-                    trn: isTrn ? taxVal : "",
-                    gst: isTrn ? "" : taxVal,
-                    pan: selected.pan || "",
-                    contact: selected.contact || "",
-                    email: selected.email || "",
-                  });
+                  setQuickBuyer(partyFrom(selected));
                 } else {
                   setQuickBuyer({ ...quickBuyer, name: e.target.value });
                 }
@@ -3358,36 +3358,8 @@ export default function App() {
                             <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                               <button onClick={() => {
                                 setSeller(pack.seller || seller);
-                                if (pack.buyer) {
-                                  const isBuyerTrn = pack.buyer.taxType === "TRN" || (!!pack.buyer.trn && !pack.buyer.gst);
-                                  const taxVal = isBuyerTrn ? (pack.buyer.trn || pack.buyer.gst || "") : (pack.buyer.gst || pack.buyer.trn || "");
-                                  setBuyer({
-                                    name: pack.buyer.name || "",
-                                    addr1: pack.buyer.addr1 || "",
-                                    addr2: pack.buyer.addr2 || "",
-                                    taxType: isBuyerTrn ? "TRN" : "GST",
-                                    trn: isBuyerTrn ? taxVal : "",
-                                    gst: isBuyerTrn ? "" : taxVal,
-                                    pan: pack.buyer.pan || "",
-                                    contact: pack.buyer.contact || "",
-                                    email: pack.buyer.email || "",
-                                  });
-                                }
-                                if (pack.notifyParty) {
-                                  const isNpTrn = pack.notifyParty.taxType === "TRN" || (!!pack.notifyParty.trn && !pack.notifyParty.gst);
-                                  const taxVal = isNpTrn ? (pack.notifyParty.trn || pack.notifyParty.gst || "") : (pack.notifyParty.gst || pack.notifyParty.trn || "");
-                                  setNotifyParty({
-                                    name: pack.notifyParty.name || "",
-                                    addr1: pack.notifyParty.addr1 || "",
-                                    addr2: pack.notifyParty.addr2 || "",
-                                    taxType: isNpTrn ? "TRN" : "GST",
-                                    trn: isNpTrn ? taxVal : "",
-                                    gst: isNpTrn ? "" : taxVal,
-                                    pan: pack.notifyParty.pan || "",
-                                    email: pack.notifyParty.email || "",
-                                    contact: pack.notifyParty.contact || "",
-                                  });
-                                }
+                                if (pack.buyer) setBuyer(partyFrom(pack.buyer));
+                                if (pack.notifyParty) setNotifyParty(partyFrom(pack.notifyParty));
                                 setMeta(pack.meta || meta);
                                 setPackingItems(pack.packingItems || packingItems);
                                 setTitleText(pack.titleText || "PACKING LIST");
@@ -4086,21 +4058,7 @@ export default function App() {
 
           <Section title="Buyer / Consignee">
             <CustomerDropdown value={buyer.name} onChange={(v) => setBuyer({ ...buyer, name: v })}
-              onSelect={(c) => {
-                const isTrn = c.taxType === "TRN" || (!!c.trn && !c.gst);
-                const taxVal = isTrn ? (c.trn || c.gst || c.taxNumber || "") : (c.gst || c.trn || c.taxNumber || "");
-                setBuyer({
-                  name: c.name || "",
-                  addr1: c.addr1 || "",
-                  addr2: c.addr2 || "",
-                  taxType: isTrn ? "TRN" : "GST",
-                  trn: isTrn ? taxVal : "",
-                  gst: isTrn ? "" : taxVal,
-                  pan: c.pan || "",
-                  contact: c.contact || "",
-                  email: c.email || "",
-                });
-              }}
+              onSelect={(c) => setBuyer(partyFrom(c))}
               onAddNew={() => { const btn = document.querySelector('button[title="Menu"]'); if(btn) btn.click(); setTimeout(() => { document.querySelectorAll('button').forEach(b => { if(b.textContent.includes('Manage Customers')) b.click(); }); }, 100); }} />
             {field("Address line 1", buyer.addr1, (v) =>
               setBuyer({ ...buyer, addr1: v })
@@ -4109,22 +4067,26 @@ export default function App() {
               setBuyer({ ...buyer, addr2: v })
             )}
             {taxField(
-              buyer.taxType || (buyer.trn && !buyer.gst ? "TRN" : "GST"),
-              buyer.taxType === "TRN" || (buyer.trn && !buyer.gst) ? (buyer.trn || buyer.gst || "") : (buyer.gst || buyer.trn || ""),
+              resolveTaxType(buyer),
+              buyer.taxLabel || "",
+              taxNumber(buyer),
               (type) => {
-                const currentVal = buyer.trn || buyer.gst || "";
+                const currentVal = taxNumber(buyer);
                 setBuyer({
                   ...buyer,
                   taxType: type,
+                  taxLabel: type === CUSTOM_TAX_TYPE ? buyer.taxLabel || "" : "",
                   trn: type === "TRN" ? currentVal : "",
-                  gst: type === "GST" ? currentVal : "",
+                  gst: type === "TRN" ? "" : currentVal,
                 });
               },
+              (label) => setBuyer({ ...buyer, taxLabel: label }),
               (val) => {
-                const isTrn = (buyer.taxType || (buyer.trn && !buyer.gst ? "TRN" : "GST")) === "TRN";
+                const type = resolveTaxType(buyer);
+                const isTrn = type === "TRN";
                 setBuyer({
                   ...buyer,
-                  taxType: isTrn ? "TRN" : "GST",
+                  taxType: type,
                   trn: isTrn ? val : "",
                   gst: isTrn ? "" : val,
                 });
@@ -4141,21 +4103,7 @@ export default function App() {
 
           <Section title="Notify Party">
             <CustomerDropdown value={notifyParty.name} onChange={(v) => setNotifyParty({ ...notifyParty, name: v })}
-              onSelect={(c) => {
-                const isTrn = c.taxType === "TRN" || (!!c.trn && !c.gst);
-                const taxVal = isTrn ? (c.trn || c.gst || c.taxNumber || "") : (c.gst || c.trn || c.taxNumber || "");
-                setNotifyParty({
-                  name: c.name || "",
-                  addr1: c.addr1 || "",
-                  addr2: c.addr2 || "",
-                  taxType: isTrn ? "TRN" : "GST",
-                  trn: isTrn ? taxVal : "",
-                  gst: isTrn ? "" : taxVal,
-                  pan: c.pan || "",
-                  email: c.email || "",
-                  contact: c.contact || "",
-                });
-              }}
+              onSelect={(c) => setNotifyParty(partyFrom(c))}
               onAddNew={() => { const btn = document.querySelector('button[title="Menu"]'); if(btn) btn.click(); setTimeout(() => { document.querySelectorAll('button').forEach(b => { if(b.textContent.includes('Manage Customers')) b.click(); }); }, 100); }} />
             {field("Address line 1", notifyParty.addr1, (v) =>
               setNotifyParty({ ...notifyParty, addr1: v })
@@ -4164,22 +4112,26 @@ export default function App() {
               setNotifyParty({ ...notifyParty, addr2: v })
             )}
             {taxField(
-              notifyParty.taxType || (notifyParty.trn && !notifyParty.gst ? "TRN" : "GST"),
-              notifyParty.taxType === "TRN" || (notifyParty.trn && !notifyParty.gst) ? (notifyParty.trn || notifyParty.gst || "") : (notifyParty.gst || notifyParty.trn || ""),
+              resolveTaxType(notifyParty),
+              notifyParty.taxLabel || "",
+              taxNumber(notifyParty),
               (type) => {
-                const currentVal = notifyParty.trn || notifyParty.gst || "";
+                const currentVal = taxNumber(notifyParty);
                 setNotifyParty({
                   ...notifyParty,
                   taxType: type,
+                  taxLabel: type === CUSTOM_TAX_TYPE ? notifyParty.taxLabel || "" : "",
                   trn: type === "TRN" ? currentVal : "",
-                  gst: type === "GST" ? currentVal : "",
+                  gst: type === "TRN" ? "" : currentVal,
                 });
               },
+              (label) => setNotifyParty({ ...notifyParty, taxLabel: label }),
               (val) => {
-                const isTrn = (notifyParty.taxType || (notifyParty.trn && !notifyParty.gst ? "TRN" : "GST")) === "TRN";
+                const type = resolveTaxType(notifyParty);
+                const isTrn = type === "TRN";
                 setNotifyParty({
                   ...notifyParty,
-                  taxType: isTrn ? "TRN" : "GST",
+                  taxType: type,
                   trn: isTrn ? val : "",
                   gst: isTrn ? "" : val,
                 });
@@ -4436,7 +4388,7 @@ export default function App() {
               </button>
               <button
                 onClick={isPackingMode ? handleSavePackingList : () => {
-                  const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp };
+                  const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp, titleText };
                   const saved = saveToHistory(data);
                   setHistory(loadHistory());
                   showToast(saved ? "Saved as new Invoice!" : "Duplicate invoice/ref no — not saved");
@@ -4450,7 +4402,7 @@ export default function App() {
           ) : (
             <button
               onClick={isPackingMode ? handleSavePackingList : () => {
-                const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp };
+                const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp, titleText };
                 const saved = saveToHistory(data);
                 setHistory(loadHistory());
                 showToast(saved ? "Invoice saved!" : "Duplicate invoice/ref no — not saved");
@@ -4835,16 +4787,9 @@ export default function App() {
                           <td style={tdn()}>{buyer.addr2}</td>
                         </tr>
                       )}
-                      {(buyer.trn || buyer.gst || buyer.pan) && (
+                      {hasTaxInfo(buyer) && (
                         <tr>
-                          <td style={tdn()}>
-                            {[
-                              (buyer.taxType === "TRN" || (buyer.trn && !buyer.gst))
-                                ? (buyer.trn || buyer.gst ? `TRN: ${buyer.trn || buyer.gst}` : "")
-                                : (buyer.gst || buyer.trn ? `GST: ${buyer.gst || buyer.trn}` : ""),
-                              buyer.pan ? `PAN: ${buyer.pan}` : "",
-                            ].filter(Boolean).join("     ")}
-                          </td>
+                          <td style={tdn()}>{taxText(buyer, "     ")}</td>
                         </tr>
                       )}
                       {buyer.contact && (
@@ -4857,7 +4802,7 @@ export default function App() {
                           <td style={tdn()}>EMAIL : {buyer.email}</td>
                         </tr>
                       )}
-                      {Array.from({ length: Math.max(0, 8 - [buyer.name, buyer.addr1, buyer.addr2, (buyer.trn || buyer.gst || buyer.pan), buyer.contact, buyer.email].filter(Boolean).length) }).map((_, i) => (
+                      {Array.from({ length: Math.max(0, 8 - [buyer.name, buyer.addr1, buyer.addr2, hasTaxInfo(buyer), buyer.contact, buyer.email].filter(Boolean).length) }).map((_, i) => (
                         <tr key={`b${i}`}>
                           <td style={tdn()}>&nbsp;</td>
                         </tr>
@@ -4897,16 +4842,9 @@ export default function App() {
                           <td style={tdn()}>{notifyParty.addr2}</td>
                         </tr>
                       )}
-                      {(notifyParty.trn || notifyParty.gst || notifyParty.pan) && (
+                      {hasTaxInfo(notifyParty) && (
                         <tr>
-                          <td style={tdn()}>
-                            {[
-                              (notifyParty.taxType === "TRN" || (notifyParty.trn && !notifyParty.gst))
-                                ? (notifyParty.trn || notifyParty.gst ? `TRN: ${notifyParty.trn || notifyParty.gst}` : "")
-                                : (notifyParty.gst || notifyParty.trn ? `GST: ${notifyParty.gst || notifyParty.trn}` : ""),
-                              notifyParty.pan ? `PAN: ${notifyParty.pan}` : "",
-                            ].filter(Boolean).join("     ")}
-                          </td>
+                          <td style={tdn()}>{taxText(notifyParty, "     ")}</td>
                         </tr>
                       )}
                       {notifyParty.email && (
@@ -4929,7 +4867,7 @@ export default function App() {
                           notifyParty.name && notifyParty.name !== "—",
                           notifyParty.addr1,
                           notifyParty.addr2,
-                          (notifyParty.trn || notifyParty.gst || notifyParty.pan),
+                          (hasTaxInfo(notifyParty)),
                           notifyParty.email,
                           notifyParty.contact,
                           !Object.values(notifyParty).some((v) => v && v.trim()),

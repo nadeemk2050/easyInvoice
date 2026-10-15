@@ -2,6 +2,22 @@ import { useState, useEffect } from "react";
 import { auth } from "./firebase";
 import { signOut } from "firebase/auth";
 import { compressImage } from "./imageUtils";
+import {
+  CUSTOM_TAX_TYPE,
+  DEFAULT_CUSTOM_TAX_LABEL,
+  customerFrom,
+  partyFrom,
+  resolveTaxType,
+  taxLabel,
+  taxNumber,
+  taxText,
+} from "./taxUtils";
+
+const TAX_MODE_OPTIONS = [
+  { value: "GST", label: "GST" },
+  { value: "TRN", label: "TRN" },
+  { value: CUSTOM_TAX_TYPE, label: "Other" },
+];
 
 const LS = {
   company: "easyinvoice_company",
@@ -196,20 +212,29 @@ function CustomersModal({ uid, onClose, onSelect }) {
   const [list, setList] = useState(() => load(uid, LS.customers));
   const [editing, setEditing] = useState(null);
 
-  const empty = { name: "", addr1: "", addr2: "", taxType: "GST", taxNumber: "", gst: "", trn: "", pan: "", contact: "", email: "" };
+  const empty = { name: "", addr1: "", addr2: "", taxType: "GST", taxLabel: "", taxNumber: "", gst: "", trn: "", pan: "", contact: "", email: "" };
   const [form, setForm] = useState(empty);
   const set = (k) => (v) => setForm({ ...form, [k]: v });
 
-  const addCustomer = () => {
-    const isTrn = (form.taxType || (form.trn ? "TRN" : "GST")) === "TRN";
-    const taxVal = (form.taxNumber !== undefined ? form.taxNumber : (isTrn ? form.trn : form.gst)) || "";
-    const customerToSave = {
+  const taxMode = resolveTaxType(form);
+  const isCustomTax = taxMode === CUSTOM_TAX_TYPE;
+  const customLabel = (form.taxLabel || "").trim();
+  const taxTypeLabel = isCustomTax ? customLabel || DEFAULT_CUSTOM_TAX_LABEL : taxMode;
+
+  const selectTaxMode = (mode) => {
+    const number = taxNumber(form);
+    setForm({
       ...form,
-      taxType: isTrn ? "TRN" : "GST",
-      trn: isTrn ? taxVal : "",
-      gst: isTrn ? "" : taxVal,
-      taxNumber: taxVal,
-    };
+      taxType: mode,
+      taxLabel: mode === CUSTOM_TAX_TYPE ? customLabel : "",
+      taxNumber: number,
+      trn: mode === "TRN" ? number : "",
+      gst: mode === "TRN" ? "" : number,
+    });
+  };
+
+  const addCustomer = () => {
+    const customerToSave = customerFrom(form);
     if (editing !== null) {
       const next = [...list];
       next[editing] = customerToSave;
@@ -226,14 +251,15 @@ function CustomersModal({ uid, onClose, onSelect }) {
 
   const editCustomer = (i) => {
     const c = list[i];
-    const isTrn = c.taxType === "TRN" || (!!c.trn && !c.gst);
-    const taxVal = isTrn ? (c.trn || c.gst || c.taxNumber || "") : (c.gst || c.trn || c.taxNumber || "");
+    const mode = resolveTaxType(c);
+    const number = taxNumber(c);
     setForm({
       ...c,
-      taxType: isTrn ? "TRN" : "GST",
-      taxNumber: taxVal,
-      trn: isTrn ? taxVal : "",
-      gst: isTrn ? "" : taxVal,
+      taxType: mode,
+      taxLabel: mode === CUSTOM_TAX_TYPE ? taxLabel(c) : "",
+      taxNumber: number,
+      trn: mode === "TRN" ? number : "",
+      gst: mode === "TRN" ? "" : number,
     });
     setEditing(i);
   };
@@ -264,60 +290,50 @@ function CustomersModal({ uid, onClose, onSelect }) {
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
                 <label style={{ fontSize: 11, color: "#6b6b6b", fontWeight: 600 }}>
-                  {form.taxType === "TRN" ? "TRN" : "GST"}
+                  {taxTypeLabel}
                 </label>
                 <div style={{ display: "inline-flex", background: "#f0f0f0", borderRadius: 4, padding: 1 }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const val = form.taxNumber !== undefined ? form.taxNumber : (form.taxType === "TRN" ? form.trn : form.gst);
-                      setForm({ ...form, taxType: "GST", gst: val, trn: "", taxNumber: val });
-                    }}
-                    style={{
-                      border: "none",
-                      padding: "1px 6px",
-                      fontSize: 9,
-                      fontWeight: 700,
-                      borderRadius: 3,
-                      cursor: "pointer",
-                      background: form.taxType !== "TRN" ? "#1c1c1c" : "transparent",
-                      color: form.taxType !== "TRN" ? "#fff" : "#666",
-                    }}
-                  >
-                    GST
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const val = form.taxNumber !== undefined ? form.taxNumber : (form.taxType === "TRN" ? form.trn : form.gst);
-                      setForm({ ...form, taxType: "TRN", trn: val, gst: "", taxNumber: val });
-                    }}
-                    style={{
-                      border: "none",
-                      padding: "1px 6px",
-                      fontSize: 9,
-                      fontWeight: 700,
-                      borderRadius: 3,
-                      cursor: "pointer",
-                      background: form.taxType === "TRN" ? "#1c1c1c" : "transparent",
-                      color: form.taxType === "TRN" ? "#fff" : "#666",
-                    }}
-                  >
-                    TRN
-                  </button>
+                  {TAX_MODE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => selectTaxMode(opt.value)}
+                      style={{
+                        border: "none",
+                        padding: "1px 6px",
+                        fontSize: 9,
+                        fontWeight: 700,
+                        borderRadius: 3,
+                        cursor: "pointer",
+                        background: taxMode === opt.value ? "#1c1c1c" : "transparent",
+                        color: taxMode === opt.value ? "#fff" : "#666",
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
+              {isCustomTax && (
+                <input
+                  style={{ ...inputStyle, marginBottom: 4 }}
+                  placeholder="Tax type (e.g. NTN, VAT)"
+                  value={form.taxLabel || ""}
+                  onChange={(e) => set("taxLabel")(e.target.value)}
+                />
+              )}
               <input
                 style={inputStyle}
-                placeholder={`Enter ${form.taxType === "TRN" ? "TRN" : "GST"} number`}
-                value={form.taxNumber !== undefined ? form.taxNumber : (form.taxType === "TRN" ? form.trn : form.gst) || ""}
+                placeholder={`Enter ${taxTypeLabel} number`}
+                value={form.taxNumber || ""}
                 onChange={(e) => {
                   const v = e.target.value;
-                  if (form.taxType === "TRN") {
-                    setForm({ ...form, taxNumber: v, trn: v, gst: "" });
-                  } else {
-                    setForm({ ...form, taxNumber: v, gst: v, trn: "" });
-                  }
+                  setForm({
+                    ...form,
+                    taxNumber: v,
+                    trn: taxMode === "TRN" ? v : "",
+                    gst: taxMode === "TRN" ? "" : v,
+                  });
                 }}
               />
             </div>
@@ -335,11 +351,7 @@ function CustomersModal({ uid, onClose, onSelect }) {
               <div style={{ fontWeight: 700, fontSize: 13 }}>{c.name || "Unnamed"}</div>
               <div style={{ fontSize: 11, color: "#888" }}>{c.addr1}{c.addr1 && ", "}{c.addr2}</div>
               <div style={{ fontSize: 10, color: "#555", marginTop: 2 }}>
-                {[
-                  (c.taxType === "TRN" || (c.trn && !c.gst)) ? (c.trn || c.gst ? `TRN: ${c.trn || c.gst}` : "") : (c.gst || c.trn ? `GST: ${c.gst || c.trn}` : ""),
-                  c.pan ? `PAN: ${c.pan}` : "",
-                  c.contact || "",
-                ].filter(Boolean).join(" · ")}
+                {[taxText(c), c.contact || ""].filter(Boolean).join(" · ")}
               </div>
             </div>
             <div style={{ display: "flex", gap: 4 }}>
@@ -745,19 +757,7 @@ export default function ManagementMenu({ uid, onCompany, onCustomer, sellers, se
 
   const handleCustomerSelect = (data) => {
     if (setBuyer) {
-      const isTrn = data.taxType === "TRN" || (!!data.trn && !data.gst);
-      const taxVal = isTrn ? (data.trn || data.gst || data.taxNumber || "") : (data.gst || data.trn || data.taxNumber || "");
-      setBuyer({
-        name: data.name || "",
-        addr1: data.addr1 || "",
-        addr2: data.addr2 || "",
-        taxType: isTrn ? "TRN" : "GST",
-        trn: isTrn ? taxVal : "",
-        gst: isTrn ? "" : taxVal,
-        pan: data.pan || "",
-        contact: data.contact || "",
-        email: data.email || "",
-      });
+      setBuyer(partyFrom(data));
     }
   };
 

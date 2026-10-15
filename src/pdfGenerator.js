@@ -1,5 +1,6 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
+import { taxText } from "./taxUtils";
 
 const money = (n) =>
   (isNaN(n) ? 0 : n).toLocaleString("en-US", {
@@ -474,15 +475,9 @@ export async function generateInvoicePdf(invoiceData) {
   if (buyer.addr1) buyerLines.push({ text: buyer.addr1 });
   if (buyer.addr2) buyerLines.push({ text: buyer.addr2 });
   
-  let gstPanParts = [];
-  if (buyer.trn || (buyer.taxType === "TRN" && buyer.gst)) {
-    gstPanParts.push(`TRN: ${buyer.trn || buyer.gst}`);
-  } else if (buyer.gst || (buyer.taxType === "GST" && buyer.trn)) {
-    gstPanParts.push(`GST: ${buyer.gst || buyer.trn}`);
-  }
-  if (buyer.pan) gstPanParts.push(`PAN: ${buyer.pan}`);
-  if (gstPanParts.length > 0) {
-    buyerLines.push({ text: gstPanParts.join("     ") });
+  const buyerTax = taxText(buyer, "     ");
+  if (buyerTax) {
+    buyerLines.push({ text: buyerTax });
   }
   
   if (buyer.contact) buyerLines.push({ text: `CONTACT : ${buyer.contact}` });
@@ -497,15 +492,9 @@ export async function generateInvoicePdf(invoiceData) {
   }
   if (notifyParty.addr1) notifyLines.push({ text: notifyParty.addr1 });
   if (notifyParty.addr2) notifyLines.push({ text: notifyParty.addr2 });
-  let notifyTaxParts = [];
-  if (notifyParty.trn || (notifyParty.taxType === "TRN" && notifyParty.gst)) {
-    notifyTaxParts.push(`TRN: ${notifyParty.trn || notifyParty.gst}`);
-  } else if (notifyParty.gst || (notifyParty.taxType === "GST" && notifyParty.trn)) {
-    notifyTaxParts.push(`GST: ${notifyParty.gst || notifyParty.trn}`);
-  }
-  if (notifyParty.pan) notifyTaxParts.push(`PAN: ${notifyParty.pan}`);
-  if (notifyTaxParts.length > 0) {
-    notifyLines.push({ text: notifyTaxParts.join("     ") });
+  const notifyTax = taxText(notifyParty, "     ");
+  if (notifyTax) {
+    notifyLines.push({ text: notifyTax });
   }
   if (notifyParty.email) notifyLines.push({ text: `EMAIL : ${notifyParty.email}` });
   if (notifyParty.contact) notifyLines.push({ text: `CONTACT : ${notifyParty.contact}` });
@@ -1129,15 +1118,9 @@ export async function generatePackingListPdf(packingData) {
   if (buyer.addr1) buyerLines.push({ text: buyer.addr1 });
   if (buyer.addr2) buyerLines.push({ text: buyer.addr2 });
   
-  let gstPanParts = [];
-  if (buyer.trn || (buyer.taxType === "TRN" && buyer.gst)) {
-    gstPanParts.push(`TRN: ${buyer.trn || buyer.gst}`);
-  } else if (buyer.gst || (buyer.taxType === "GST" && buyer.trn)) {
-    gstPanParts.push(`GST: ${buyer.gst || buyer.trn}`);
-  }
-  if (buyer.pan) gstPanParts.push(`PAN: ${buyer.pan}`);
-  if (gstPanParts.length > 0) {
-    buyerLines.push({ text: gstPanParts.join("     ") });
+  const buyerTax = taxText(buyer, "     ");
+  if (buyerTax) {
+    buyerLines.push({ text: buyerTax });
   }
   
   if (buyer.contact) buyerLines.push({ text: `CONTACT : ${buyer.contact}` });
@@ -1152,15 +1135,9 @@ export async function generatePackingListPdf(packingData) {
   }
   if (notifyParty.addr1) notifyLines.push({ text: notifyParty.addr1 });
   if (notifyParty.addr2) notifyLines.push({ text: notifyParty.addr2 });
-  let notifyTaxParts = [];
-  if (notifyParty.trn || (notifyParty.taxType === "TRN" && notifyParty.gst)) {
-    notifyTaxParts.push(`TRN: ${notifyParty.trn || notifyParty.gst}`);
-  } else if (notifyParty.gst || (notifyParty.taxType === "GST" && notifyParty.trn)) {
-    notifyTaxParts.push(`GST: ${notifyParty.gst || notifyParty.trn}`);
-  }
-  if (notifyParty.pan) notifyTaxParts.push(`PAN: ${notifyParty.pan}`);
-  if (notifyTaxParts.length > 0) {
-    notifyLines.push({ text: notifyTaxParts.join("     ") });
+  const notifyTax = taxText(notifyParty, "     ");
+  if (notifyTax) {
+    notifyLines.push({ text: notifyTax });
   }
   if (notifyParty.email) notifyLines.push({ text: `EMAIL : ${notifyParty.email}` });
   if (notifyParty.contact) notifyLines.push({ text: `CONTACT : ${notifyParty.contact}` });
