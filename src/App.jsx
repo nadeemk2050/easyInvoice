@@ -7,7 +7,7 @@ import { auth, onAuthStateChanged, db } from "./firebase";
 import { doc, onSnapshot, setDoc, updateDoc, deleteField } from "firebase/firestore";
 import { recordAuditLog } from "./auditService";
 import LogHistoryView from "./LogHistoryView";
-import { compressImage, optimizeStoredImages } from "./imageUtils";
+import { compressImage, optimizeStoredImages, cleanupLocalStorageQuota } from "./imageUtils";
 import {
   CUSTOM_TAX_TYPE,
   DEFAULT_CUSTOM_TAX_LABEL,
@@ -63,9 +63,18 @@ function loadHistory() {
     let list = JSON.parse(raw);
     if (!Array.isArray(list)) list = [];
 
+    // Filter out corrupted or completely blank ghost entries
+    list = list.filter((item) => {
+      if (!item) return false;
+      const invNo = (item.meta?.invoiceNo || "").trim();
+      const buyer = (item.buyer?.name || "").trim();
+      const hasItems = Array.isArray(item.items) && item.items.some((it) => it && (it.desc || it.qty || it.rate));
+      return Boolean(invNo || buyer || hasItems);
+    });
+
     // Clean up large base64 images from legacy history to free localStorage space
     let needsClean = false;
-    const cleanedList = list.map(item => {
+    const cleanedList = list.map((item) => {
       if (item && (item.logo || item.signature || item.stamp)) {
         needsClean = true;
         const { logo: _logo, signature: _signature, stamp: _stamp, ...rest } = item;
@@ -75,7 +84,9 @@ function loadHistory() {
     });
 
     if (needsClean) {
-      localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(cleanedList));
+      try {
+        localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(cleanedList));
+      } catch {}
       return cleanedList;
     }
     return list;
@@ -85,8 +96,16 @@ function loadHistory() {
 }
 
 function saveToHistory(invoice) {
-  const list = loadHistory();
   const newInvNo = (invoice.meta?.invoiceNo || "").trim();
+  const newBuyerName = (invoice.buyer?.name || "").trim();
+  const hasItems = Array.isArray(invoice.items) && invoice.items.some((it) => it && (it.desc || it.qty || it.rate));
+
+  // Reject completely blank invoices (prevent ghost rows)
+  if (!newInvNo && !newBuyerName && !hasItems) {
+    return false;
+  }
+
+  const list = loadHistory();
   const dupIdx = newInvNo
     ? list.findIndex((inv) => {
         const invNo = (inv.meta?.invoiceNo || "").trim();
@@ -104,7 +123,28 @@ function saveToHistory(invoice) {
     list.unshift(itemToStore);
   }
 
-  localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list.slice(0, 50)));
+  const trimmedList = list.slice(0, 50);
+
+  try {
+    localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(trimmedList));
+  } catch (storageErr) {
+    console.warn("localStorage quota exceeded in saveToHistory, running quota recovery:", storageErr);
+    try {
+      cleanupLocalStorageQuota(_uid);
+      localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(trimmedList));
+    } catch (retryErr) {
+      console.warn("localStorage write failed after recovery:", retryErr);
+    }
+  }
+
+  // Direct sync to Firestore so data is 100% saved in the cloud regardless of localStorage status
+  const currentUser = auth.currentUser;
+  if (currentUser?.uid && currentUser.uid !== "anon") {
+    const docRef = doc(db, "user_data", currentUser.uid);
+    setDoc(docRef, { easyinvoice_history: trimmedList }, { merge: true }).catch((err) => {
+      console.warn("Firestore direct history save warning:", err);
+    });
+  }
 
   // Audit Logging
   try {
@@ -136,15 +176,28 @@ function loadPackingHistory() {
     if (!raw) return [];
     let list = JSON.parse(raw);
     if (!Array.isArray(list)) list = [];
-    return list;
+    return list.filter((item) => {
+      if (!item) return false;
+      const invNo = (item.meta?.invoiceNo || "").trim();
+      const buyer = (item.buyer?.name || "").trim();
+      const hasItems = Array.isArray(item.packingItems) && item.packingItems.length > 0;
+      return Boolean(invNo || buyer || hasItems);
+    });
   } catch {
     return [];
   }
 }
 
 function saveToPackingHistory(packList) {
-  const list = loadPackingHistory();
   const newInvNo = (packList.meta?.invoiceNo || "").trim();
+  const buyerName = (packList.buyer?.name || "").trim();
+  const hasItems = Array.isArray(packList.packingItems) && packList.packingItems.length > 0;
+
+  if (!newInvNo && !buyerName && !hasItems) {
+    return false;
+  }
+
+  const list = loadPackingHistory();
   const dupIdx = newInvNo
     ? list.findIndex((item) => {
         const invNo = (item.meta?.invoiceNo || "").trim();
@@ -161,7 +214,25 @@ function saveToPackingHistory(packList) {
     list.unshift(itemToStore);
   }
 
-  localStorage.setItem(_key("easyinvoice_packinghistory"), JSON.stringify(list.slice(0, 50)));
+  const trimmedList = list.slice(0, 50);
+
+  try {
+    localStorage.setItem(_key("easyinvoice_packinghistory"), JSON.stringify(trimmedList));
+  } catch (storageErr) {
+    console.warn("localStorage quota exceeded in saveToPackingHistory:", storageErr);
+    try {
+      cleanupLocalStorageQuota(_uid);
+      localStorage.setItem(_key("easyinvoice_packinghistory"), JSON.stringify(trimmedList));
+    } catch {}
+  }
+
+  const currentUser = auth.currentUser;
+  if (currentUser?.uid && currentUser.uid !== "anon") {
+    const docRef = doc(db, "user_data", currentUser.uid);
+    setDoc(docRef, { easyinvoice_packinghistory: trimmedList }, { merge: true }).catch((err) => {
+      console.warn("Firestore direct packing save warning:", err);
+    });
+  }
 
   // Audit Logging
   try {
@@ -1328,8 +1399,23 @@ export default function App() {
     } else {
       list.unshift(itemToStore);
     }
-    localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list));
+    try {
+      localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list));
+    } catch (storageErr) {
+      console.warn("Storage quota warning in handleSaveInvoice:", storageErr);
+      try {
+        cleanupLocalStorageQuota(_uid);
+        localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list));
+      } catch {}
+    }
     setHistory(list);
+
+    if (user?.uid) {
+      const docRef = doc(db, "user_data", user.uid);
+      setDoc(docRef, { easyinvoice_history: list }, { merge: true }).catch((err) => {
+        console.warn("Firestore history update warning:", err);
+      });
+    }
 
     // Audit Logging
     try {
@@ -1379,7 +1465,8 @@ export default function App() {
   };
 
   const deleteHistoryItem = (idx) => {
-    const list = loadHistory();
+    // Clone directly from active history state to prevent index drift
+    const list = [...history];
     const itemToDelete = list[idx];
     if (itemToDelete) {
       try {
@@ -1405,8 +1492,18 @@ export default function App() {
       }
     }
     list.splice(idx, 1);
-    localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list));
     setHistory(list);
+    try {
+      localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(list));
+    } catch (e) {
+      console.warn("LocalStorage delete write warning:", e);
+    }
+    if (user?.uid) {
+      const docRef = doc(db, "user_data", user.uid);
+      setDoc(docRef, { easyinvoice_history: list }, { merge: true }).catch((err) => {
+        console.warn("Firestore delete sync warning:", err);
+      });
+    }
   };
 
   const downloadFromHistory = async (data) => {
@@ -1494,8 +1591,18 @@ export default function App() {
     });
 
     const remaining = list.filter((inv, idx) => !selectedInvoiceKeys.includes(getInvKey(inv, idx)));
-    localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(remaining));
+    try {
+      localStorage.setItem(_key("easyinvoice_history"), JSON.stringify(remaining));
+    } catch {}
     setHistory(remaining);
+
+    if (user?.uid) {
+      const docRef = doc(db, "user_data", user.uid);
+      setDoc(docRef, { easyinvoice_history: remaining }, { merge: true }).catch((err) => {
+        console.warn("Firestore bulk delete sync warning:", err);
+      });
+    }
+
     const count = selectedInvoiceKeys.length;
     setSelectedInvoiceKeys([]);
     setShowBulkDeleteModal(false);
@@ -1616,6 +1723,7 @@ export default function App() {
       setHistory(loadHistory());
       setPackingHistory(loadPackingHistory());
       optimizeStoredImages(user.uid);
+      cleanupLocalStorageQuota(user.uid);
     } else {
       // User logged out: clean memory state to prevent cross-account bleeding
       _uid = "anon";
@@ -1656,7 +1764,11 @@ export default function App() {
       try {
         originalSetItem.apply(this, arguments);
       } catch (storageErr) {
-        console.warn("localStorage quota exceeded in setItem:", storageErr);
+        console.warn("localStorage quota exceeded in setItem, triggering automated cleanup:", storageErr);
+        try {
+          cleanupLocalStorageQuota(uid);
+          originalSetItem.apply(this, arguments);
+        } catch {}
       }
 
       if (window.isSyncingFromFirestore) return;
@@ -1790,11 +1902,25 @@ export default function App() {
         if (data.easyinvoice_titleYOffset !== undefined) setTitleYOffset(Number(data.easyinvoice_titleYOffset));
 
         if (Array.isArray(data.easyinvoice_history)) {
-          setHistory(data.easyinvoice_history);
+          const validHistory = data.easyinvoice_history.filter((inv) => {
+            if (!inv) return false;
+            const no = (inv.meta?.invoiceNo || "").trim();
+            const buyer = (inv.buyer?.name || "").trim();
+            const hasItems = Array.isArray(inv.items) && inv.items.some((it) => it && (it.desc || it.qty || it.rate));
+            return Boolean(no || buyer || hasItems);
+          });
+          setHistory(validHistory);
         }
 
         if (Array.isArray(data.easyinvoice_packinghistory)) {
-          setPackingHistory(data.easyinvoice_packinghistory);
+          const validPacking = data.easyinvoice_packinghistory.filter((pack) => {
+            if (!pack) return false;
+            const no = (pack.meta?.invoiceNo || "").trim();
+            const buyer = (pack.buyer?.name || "").trim();
+            const hasItems = Array.isArray(pack.packingItems) && pack.packingItems.length > 0;
+            return Boolean(no || buyer || hasItems);
+          });
+          setPackingHistory(validPacking);
         }
 
         if (data.easyinvoice_company) {

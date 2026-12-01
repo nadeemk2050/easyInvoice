@@ -54,11 +54,16 @@ export function loadLocalAuditLogs(uid) {
  */
 export function saveLocalAuditLogs(uid, logs) {
   try {
-    const capped = (Array.isArray(logs) ? logs : []).slice(0, 500); // retain up to 500 latest entries locally
+    const capped = (Array.isArray(logs) ? logs : []).slice(0, 50); // retain up to 50 latest entries locally
     localStorage.setItem(getAuditKey(uid), JSON.stringify(capped));
     return capped;
   } catch (err) {
     console.warn("Failed to save local audit logs:", err);
+    try {
+      const emergencyCapped = (Array.isArray(logs) ? logs : []).slice(0, 15);
+      localStorage.setItem(getAuditKey(uid), JSON.stringify(emergencyCapped));
+      return emergencyCapped;
+    } catch {}
     return logs;
   }
 }
@@ -130,12 +135,12 @@ export async function recordAuditLog({
           console.warn("Firestore audit subcollection write warning:", err);
         });
 
-        // Also update the aggregate audit array on user_data for real-time synchronization
+        // Also update the aggregate audit array on user_data for real-time synchronization (capped at 20 to prevent Firestore 1MB doc bloat)
         const userDocRef = doc(db, "user_data", actorUid);
         setDoc(
           userDocRef,
           {
-            [AUDIT_STORAGE_KEY]: updatedLogs.slice(0, 100),
+            [AUDIT_STORAGE_KEY]: updatedLogs.slice(0, 20),
           },
           { merge: true }
         ).catch((err) => {

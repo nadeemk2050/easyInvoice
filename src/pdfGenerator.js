@@ -95,6 +95,55 @@ function removeTransparency(dataUrl) {
   });
 }
 
+// Draw an image at an explicit position/size, tolerating format-detection issues.
+function drawImageSafe(doc, data, x, y, w, h) {
+  if (!data) return;
+  try {
+    doc.addImage(data, getImageFormat(data), x, y, w, h);
+  } catch (e) {
+    try { doc.addImage(data, x, y, w, h); } catch (e2) {}
+  }
+}
+
+// Mirror the on-screen preview layout for the signature/stamp images inside a
+// column: side-by-side and centered with a small gap when they fit, otherwise
+// wrapped onto separate rows (each centered). Sizes are the user-configured
+// millimetre dimensions. Returns the draw commands plus the height needed.
+function layoutSignatureStamp(colX, colW, params) {
+  const { hasSig, hasStamp, sigWidth, sigHeight, stampWidth, stampHeight } = params;
+  const gap = 2;
+  const items = [];
+  if (hasSig) items.push({ kind: "sig", w: sigWidth, h: sigHeight });
+  if (hasStamp) items.push({ kind: "stamp", w: stampWidth, h: stampHeight });
+  if (items.length === 0) return { items: [], areaH: 0 };
+
+  if (items.length === 1) {
+    const it = items[0];
+    return { items: [{ ...it, x: colX + (colW - it.w) / 2, y: 0 }], areaH: it.h };
+  }
+
+  const [a, b] = items;
+  if (a.w + gap + b.w <= colW) {
+    const startX = colX + (colW - (a.w + gap + b.w)) / 2;
+    return {
+      items: [
+        { ...a, x: startX, y: 0 },
+        { ...b, x: startX + a.w + gap, y: 0 },
+      ],
+      areaH: Math.max(a.h, b.h),
+    };
+  }
+
+  // Wrap: stack vertically, each centered.
+  let cy = 0;
+  const placed = items.map((it) => {
+    const p = { ...it, x: colX + (colW - it.w) / 2, y: cy };
+    cy += it.h + gap;
+    return p;
+  });
+  return { items: placed, areaH: cy - gap };
+}
+
 export async function generateInvoicePdf(invoiceData) {
   const {
     seller,
@@ -767,12 +816,33 @@ export async function generateInvoicePdf(invoiceData) {
   ];
   const bankH = bankLines.length * 5 + 2;
   const sigX = ml + colLeft;
-  const sigH = bankH;
+
+  // Work out how much room the signature + stamp need so the box can grow to
+  // fit the user-configured sizes (mirrors the on-screen preview).
+  const sigLayout = layoutSignatureStamp(sigX, colRight, {
+    hasSig: !!cleanSignature,
+    hasStamp: !!cleanStamp,
+    sigWidth,
+    sigHeight,
+    stampWidth,
+    stampHeight,
+  });
+  // Keep a minimum image area so "AUTH SIGNATORY" stays near the bottom even
+  // when no/small images are present (matches the preview's min height).
+  const areaH = Math.max(sigLayout.areaH, 18);
+  const boxH = Math.max(bankH, areaH + 19);
+
+  // Move the whole block to a new page if it would spill off the current one.
+  if (y + boxH > doc.internal.pageSize.getHeight() - mr) {
+    doc.addPage();
+    y = 12;
+  }
+
   // Unified outer frame + single vertical divider (consistent 0.5 line width)
   doc.setDrawColor(0);
   doc.setLineWidth(0.5);
-  doc.rect(ml, y, usable, bankH, "S");
-  doc.line(sigX, y, sigX, y + bankH);
+  doc.rect(ml, y, usable, boxH, "S");
+  doc.line(sigX, y, sigX, y + boxH);
   bankLines.forEach((line, i) => {
     setFont(7.5, line.bold ? "bold" : "normal");
     doc.text(line.text, ml + 1.5, y + 2 + i * 5 + 7.5 * 0.35, {
@@ -787,44 +857,19 @@ export async function generateInvoicePdf(invoiceData) {
   doc.text(seller.name, sigX + colRight / 2, y + 11, { align: "center" });
 
   const imgY = y + 14;
-  if (cleanSignature && cleanStamp) {
-    // Both present: draw side-by-side
-    // Signature on the left, Stamp on the right
-    const leftCenterX = sigX + colRight / 4;
-    const rightCenterX = sigX + (3 * colRight) / 4;
-    
-    try {
-      const format = getImageFormat(cleanSignature);
-      doc.addImage(cleanSignature, format, leftCenterX - (sigWidth / 2), imgY, sigWidth, sigHeight);
-    } catch (e) {
-      try { doc.addImage(cleanSignature, leftCenterX - (sigWidth / 2), imgY, sigWidth, sigHeight); } catch (e2) {}
-    }
-    
-    try {
-      const format = getImageFormat(cleanStamp);
-      doc.addImage(cleanStamp, format, rightCenterX - (stampWidth / 2), imgY, stampWidth, stampHeight);
-    } catch (e) {
-      try { doc.addImage(cleanStamp, rightCenterX - (stampWidth / 2), imgY, stampWidth, stampHeight); } catch (e2) {}
-    }
-  } else if (cleanSignature) {
-    // Only Signature: centered
-    try {
-      const format = getImageFormat(cleanSignature);
-      doc.addImage(cleanSignature, format, sigX + colRight / 2 - (sigWidth / 2), imgY, sigWidth, sigHeight);
-    } catch (e) {
-      try { doc.addImage(cleanSignature, sigX + colRight / 2 - (sigWidth / 2), imgY, sigWidth, sigHeight); } catch (e2) {}
-    }
-  } else if (cleanStamp) {
-    // Only Stamp: centered
-    try {
-      const format = getImageFormat(cleanStamp);
-      doc.addImage(cleanStamp, format, sigX + colRight / 2 - (stampWidth / 2), imgY, stampWidth, stampHeight);
-    } catch (e) {
-      try { doc.addImage(cleanStamp, sigX + colRight / 2 - (stampWidth / 2), imgY, stampWidth, stampHeight); } catch (e2) {}
-    }
-  }
+  sigLayout.items.forEach((it) => {
+    drawImageSafe(
+      doc,
+      it.kind === "sig" ? cleanSignature : cleanStamp,
+      it.x,
+      imgY + it.y,
+      it.w,
+      it.h
+    );
+  });
+
   setFont(7, "normal");
-  doc.text("AUTH SIGNATORY", sigX + colRight / 2, y + sigH - 2, {
+  doc.text("AUTH SIGNATORY", sigX + colRight / 2, imgY + areaH + 3, {
     align: "center",
   });
 
@@ -1297,8 +1342,28 @@ export async function generatePackingListPdf(packingData) {
   y = doc.lastAutoTable.finalY + 6;
 
   // --- SIGNATORY BLOCK ---
-  const sigH = 35;
-  doc.rect(ml, y, usable, sigH, "S");
+  const sigXSign = ml + usable - colRight;
+
+  // Size the block to fit the user-configured signature/stamp dimensions
+  // (mirrors the on-screen preview) instead of a fixed height.
+  const sigLayout = layoutSignatureStamp(sigXSign, colRight, {
+    hasSig: !!cleanSignature,
+    hasStamp: !!cleanStamp,
+    sigWidth,
+    sigHeight,
+    stampWidth,
+    stampHeight,
+  });
+  const areaH = Math.max(sigLayout.areaH, 18);
+  const sigBoxH = Math.max(35, areaH + 19);
+
+  // Move the block to a new page if it would spill off the current one.
+  if (y + sigBoxH > doc.internal.pageSize.getHeight() - mr) {
+    doc.addPage();
+    y = 14;
+  }
+
+  doc.rect(ml, y, usable, sigBoxH, "S");
 
   setFont(8, "normal");
   doc.text("FOR", ml + usable - colRight / 2, y + 6, { align: "center" });
@@ -1306,42 +1371,19 @@ export async function generatePackingListPdf(packingData) {
   doc.text(seller.name, ml + usable - colRight / 2, y + 12, { align: "center" });
 
   const imgYSign = y + 14;
-  const sigXSign = ml + usable - colRight;
-  if (cleanSignature && cleanStamp) {
-    const leftCenterX = sigXSign + colRight / 4;
-    const rightCenterX = sigXSign + (3 * colRight) / 4;
-    
-    try {
-      const format = getImageFormat(cleanSignature);
-      doc.addImage(cleanSignature, format, leftCenterX - (sigWidth / 2), imgYSign, sigWidth, sigHeight);
-    } catch (e) {
-      try { doc.addImage(cleanSignature, leftCenterX - (sigWidth / 2), imgYSign, sigWidth, sigHeight); } catch (e2) {}
-    }
-    
-    try {
-      const format = getImageFormat(cleanStamp);
-      doc.addImage(cleanStamp, format, rightCenterX - (stampWidth / 2), imgYSign, stampWidth, stampHeight);
-    } catch (e) {
-      try { doc.addImage(cleanStamp, rightCenterX - (stampWidth / 2), imgYSign, stampWidth, stampHeight); } catch (e2) {}
-    }
-  } else if (cleanSignature) {
-    try {
-      const format = getImageFormat(cleanSignature);
-      doc.addImage(cleanSignature, format, sigXSign + colRight / 2 - (sigWidth / 2), imgYSign, sigWidth, sigHeight);
-    } catch (e) {
-      try { doc.addImage(cleanSignature, sigXSign + colRight / 2 - (sigWidth / 2), imgYSign, sigWidth, sigHeight); } catch (e2) {}
-    }
-  } else if (cleanStamp) {
-    try {
-      const format = getImageFormat(cleanStamp);
-      doc.addImage(cleanStamp, format, sigXSign + colRight / 2 - (stampWidth / 2), imgYSign, stampWidth, stampHeight);
-    } catch (e) {
-      try { doc.addImage(cleanStamp, sigXSign + colRight / 2 - (stampWidth / 2), imgYSign, stampWidth, stampHeight); } catch (e2) {}
-    }
-  }
+  sigLayout.items.forEach((it) => {
+    drawImageSafe(
+      doc,
+      it.kind === "sig" ? cleanSignature : cleanStamp,
+      it.x,
+      imgYSign + it.y,
+      it.w,
+      it.h
+    );
+  });
 
   setFont(8, "normal");
-  doc.text("AUTH SIGNATORY", sigXSign + colRight / 2, y + sigH - 3, { align: "center" });
+  doc.text("AUTH SIGNATORY", sigXSign + colRight / 2, imgYSign + areaH + 3, { align: "center" });
 
   const filename = `packing-list-${meta.invoiceNo || "easyInvoice"}.pdf`;
   doc.save(filename);

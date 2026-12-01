@@ -174,3 +174,54 @@ export async function optimizeStoredImages(uid) {
     }
   }
 }
+
+/**
+ * Sweeps localStorage to evict orphaned data from past user accounts,
+ * trims bloated audit logs and packing lists, and resolves QuotaExceededError.
+ *
+ * @param {string} currentUid The currently active authenticated user ID
+ */
+export function cleanupLocalStorageQuota(currentUid) {
+  try {
+    const keysToRemove = [];
+    const keysToTrim = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+
+      // 1. Evict any data belonging to other user accounts on this device to free up megabytes
+      if (currentUid && k.includes("_easyinvoice_") && !k.startsWith(currentUid + "_")) {
+        keysToRemove.push(k);
+      }
+
+      // 2. Mark audit logs and packing history for trimming if oversized
+      if (k.endsWith("_easyinvoice_audit_logs")) {
+        keysToTrim.push({ key: k, max: 30 });
+      }
+      if (k.endsWith("_easyinvoice_packinghistory")) {
+        keysToTrim.push({ key: k, max: 20 });
+      }
+    }
+
+    keysToRemove.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+    });
+
+    keysToTrim.forEach(({ key, max }) => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const list = JSON.parse(raw);
+          if (Array.isArray(list) && list.length > max) {
+            localStorage.setItem(key, JSON.stringify(list.slice(0, max)));
+          }
+        }
+      } catch {}
+    });
+  } catch (err) {
+    console.warn("Storage quota cleanup error:", err);
+  }
+}
