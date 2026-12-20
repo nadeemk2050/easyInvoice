@@ -13,6 +13,9 @@ export default function LogHistoryView({
   setBuyer,
   onBackToInvoices,
   onBackToPacking,
+  onBackToPurchaseOrders,
+  onBackToSalesOrders,
+  onBackToProformaInvoices,
   onBackToEditor,
   onDataChange,
 }) {
@@ -175,6 +178,9 @@ export default function LogHistoryView({
     let deleted = 0;
     let invoices = 0;
     let packingLists = 0;
+    let purchaseOrders = 0;
+    let salesOrders = 0;
+    let proformaInvoices = 0;
 
     logs.forEach((l) => {
       if (l.status === "Created") created++;
@@ -182,6 +188,9 @@ export default function LogHistoryView({
       else if (l.status === "Deleted") deleted++;
 
       if (l.entityType === "Packing List") packingLists++;
+      else if (l.entityType === "Purchase Order") purchaseOrders++;
+      else if (l.entityType === "Sales Order") salesOrders++;
+      else if (l.entityType === "Proforma Invoice") proformaInvoices++;
       else invoices++;
     });
 
@@ -192,6 +201,9 @@ export default function LogHistoryView({
       deleted,
       invoices,
       packingLists,
+      purchaseOrders,
+      salesOrders,
+      proformaInvoices,
     };
   }, [logs]);
 
@@ -476,6 +488,60 @@ export default function LogHistoryView({
               📦 Packing Lists
             </button>
 
+            {onBackToPurchaseOrders && (
+              <button
+                onClick={onBackToPurchaseOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 7,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                🛒 Purchase Orders
+              </button>
+            )}
+
+            {onBackToSalesOrders && (
+              <button
+                onClick={onBackToSalesOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 7,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📋 Sales Orders
+              </button>
+            )}
+
+            {onBackToProformaInvoices && (
+              <button
+                onClick={onBackToProformaInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 7,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📑 Proforma Invoices
+              </button>
+            )}
+
             <button
               onClick={onBackToEditor}
               style={{
@@ -500,6 +566,9 @@ export default function LogHistoryView({
               setBuyer={setBuyer}
               onPackingListClick={onBackToPacking}
               onInvoiceListClick={onBackToInvoices}
+              onPurchaseOrderClick={onBackToPurchaseOrders}
+              onSalesOrderClick={onBackToSalesOrders}
+              onProformaInvoiceClick={onBackToProformaInvoices}
               onLogHistoryClick={() => {}}
               onDataChange={onDataChange}
             />
@@ -535,7 +604,7 @@ export default function LogHistoryView({
               {metrics.total}
             </div>
             <div style={{ fontSize: 12, color: "#9ca3af", marginTop: 2 }}>
-              {metrics.invoices} Invoices · {metrics.packingLists} Packing Lists
+              {metrics.invoices} Inv · {metrics.packingLists} Pack · {metrics.purchaseOrders} PO · {metrics.salesOrders} SO · {metrics.proformaInvoices} PI
             </div>
           </div>
 
@@ -700,6 +769,9 @@ export default function LogHistoryView({
                 <option value="ALL">All Entity Types</option>
                 <option value="Invoice">📄 Invoices</option>
                 <option value="Packing List">📦 Packing Lists</option>
+                <option value="Purchase Order">🛒 Purchase Orders</option>
+                <option value="Sales Order">📋 Sales Orders</option>
+                <option value="Proforma Invoice">📑 Proforma Invoices</option>
               </select>
             </div>
 
@@ -1067,6 +1139,9 @@ export default function LogHistoryView({
                     const { dateStr, timeStr } = formatTimestamp(log.timestamp);
                     const relTime = getRelativeTime(log.timestamp);
                     const isInvoice = log.entityType === "Invoice";
+                    const isPO = log.entityType === "Purchase Order";
+                    const isSO = log.entityType === "Sales Order";
+                    const isPI = log.entityType === "Proforma Invoice";
 
                     return (
                       <tr
@@ -1148,12 +1223,12 @@ export default function LogHistoryView({
                               borderRadius: 6,
                               fontSize: 11,
                               fontWeight: 700,
-                              background: isInvoice ? "#f5f3ff" : "#fffbeb",
-                              color: isInvoice ? "#6d28d9" : "#b45309",
-                              border: `1px solid ${isInvoice ? "#ddd6fe" : "#fde68a"}`,
+                              background: isInvoice ? "#f5f3ff" : isPO ? "#fef2f2" : isSO ? "#ecfdf5" : isPI ? "#eff6ff" : "#fffbeb",
+                              color: isInvoice ? "#6d28d9" : isPO ? "#991b1b" : isSO ? "#065f46" : isPI ? "#1e3a8a" : "#b45309",
+                              border: `1px solid ${isInvoice ? "#ddd6fe" : isPO ? "#fecaca" : isSO ? "#a7f3d0" : isPI ? "#bfdbfe" : "#fde68a"}`,
                             }}
                           >
-                            {isInvoice ? "📄 Invoice" : "📦 Packing List"}
+                            {isInvoice ? "📄 Invoice" : isPO ? "🛒 Purchase Order" : isSO ? "📋 Sales Order" : isPI ? "📑 Proforma Invoice" : "📦 Packing List"}
                           </span>
                         </td>
 

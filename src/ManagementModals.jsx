@@ -738,7 +738,7 @@ function TeamMembersModal({ uid, onClose }) {
   );
 }
 
-export default function ManagementMenu({ uid, onCompany, onCustomer, sellers, setSellers, setBuyer, onPackingListClick, onInvoiceListClick, onLogHistoryClick, onDataChange }) {
+export default function ManagementMenu({ uid, onCompany, onCustomer, sellers, setSellers, setBuyer, onPackingListClick, onInvoiceListClick, onPurchaseOrderClick, onSalesOrderClick, onProformaInvoiceClick, onLogHistoryClick, onDataChange }) {
   const currentUid = uid || (auth.currentUser?.uid) || "";
   const [open, setOpen] = useState(false);
   const [modal, setModal] = useState(null); // 'company' | 'customers' | 'other' | 'settings' | 'team'
@@ -809,6 +809,30 @@ export default function ManagementMenu({ uid, onCompany, onCustomer, sellers, se
               }} onMouseEnter={(e) => e.target.style.background = "#f5f5f5"}
                  onMouseLeave={(e) => e.target.style.background = "#fff"}>
                 📄 Invoices List
+              </button>
+              <button onClick={() => { setOpen(false); onPurchaseOrderClick && onPurchaseOrderClick(); }} style={{
+                display: "block", width: "100%", padding: "10px 16px", fontSize: 13, fontWeight: 500,
+                border: "none", background: "#fff", textAlign: "left", cursor: "pointer",
+                borderBottom: "1px solid #f0f0f0",
+              }} onMouseEnter={(e) => e.target.style.background = "#f5f5f5"}
+                 onMouseLeave={(e) => e.target.style.background = "#fff"}>
+                🛒 Purchase Orders
+              </button>
+              <button onClick={() => { setOpen(false); onSalesOrderClick && onSalesOrderClick(); }} style={{
+                display: "block", width: "100%", padding: "10px 16px", fontSize: 13, fontWeight: 500,
+                border: "none", background: "#fff", textAlign: "left", cursor: "pointer",
+                borderBottom: "1px solid #f0f0f0",
+              }} onMouseEnter={(e) => e.target.style.background = "#f5f5f5"}
+                 onMouseLeave={(e) => e.target.style.background = "#fff"}>
+                📋 Sales Orders
+              </button>
+              <button onClick={() => { setOpen(false); onProformaInvoiceClick && onProformaInvoiceClick(); }} style={{
+                display: "block", width: "100%", padding: "10px 16px", fontSize: 13, fontWeight: 500,
+                border: "none", background: "#fff", textAlign: "left", cursor: "pointer",
+                borderBottom: "1px solid #f0f0f0",
+              }} onMouseEnter={(e) => e.target.style.background = "#f5f5f5"}
+                 onMouseLeave={(e) => e.target.style.background = "#fff"}>
+                📑 Proforma Invoices
               </button>
               <button onClick={() => { setOpen(false); onLogHistoryClick && onLogHistoryClick(); }} style={{
                 display: "block", width: "100%", padding: "10px 16px", fontSize: 13, fontWeight: 500,

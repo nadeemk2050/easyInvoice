@@ -1,6 +1,9 @@
 import { useState, useRef, useMemo, useEffect } from "react";
 import { numToWords } from "./pdfGenerator";
 import { INVOICE_THEMES, PACKING_THEMES, getInvoiceTheme, getPackingTheme } from "./themes";
+import { PO_THEMES, getPoTheme } from "./poThemes";
+import { SO_THEMES, getSoTheme } from "./soThemes";
+import { PI_THEMES, getPiTheme } from "./piThemes";
 import ManagementMenu from "./ManagementModals";
 import AuthPage from "./AuthPage";
 import { auth, onAuthStateChanged, db } from "./firebase";
@@ -244,6 +247,356 @@ function saveToPackingHistory(packList) {
         customerName: cleanPackList.buyer?.name || "",
         itemsCount: (cleanPackList.packingItems || []).length,
         source: dupIdx !== -1 ? "Packing List Overwrite / Save" : "Packing List Creation / Save",
+      },
+    });
+  } catch (auditErr) {
+    console.warn("Audit logging interceptor warning:", auditErr);
+  }
+
+  return true;
+}
+
+const DEFAULT_PO_DETAILS = {
+  deliveryTerms: "",
+  portOfLoading: "",
+  portOfDischarge: "",
+  origin: "",
+  shipment: "",
+  qtyUnit: "MTS",
+  rateUnit: "",
+};
+
+const DEFAULT_PO_TERMS = [
+  "Payment Terms: Advance.",
+  "Origin: As specified above.",
+  "Quantity of Containers: As per shipment details.",
+  "Port of Loading: As specified above.",
+  "Port of Discharge: As specified above.",
+  "Shipment: 40 ft HC containers.",
+  "Delivery Terms: As specified above.",
+  "Payload: Container within payload capacity.",
+  "Inspection of Material: By Buyer side.",
+];
+
+const DEFAULT_PO_BANK = {
+  bankName: "",
+  bankAddress: "",
+  accountNo: "",
+  swiftCode: "",
+};
+
+function loadPOHistory() {
+  try {
+    const raw = localStorage.getItem(_key("easyinvoice_pohistory"));
+    if (!raw) return [];
+    let list = JSON.parse(raw);
+    if (!Array.isArray(list)) list = [];
+    return list.filter((item) => {
+      if (!item) return false;
+      const poNo = (item.meta?.invoiceNo || "").trim();
+      const vendor = (item.buyer?.name || "").trim();
+      const hasItems = Array.isArray(item.items) && item.items.some((it) => it && (it.description || it.qty || it.rate));
+      return Boolean(poNo || vendor || hasItems);
+    });
+  } catch {
+    return [];
+  }
+}
+
+function saveToPOHistory(poData) {
+  const newPoNo = (poData.meta?.invoiceNo || "").trim();
+  const vendorName = (poData.buyer?.name || "").trim();
+  const hasItems = Array.isArray(poData.items) && poData.items.some((it) => it && (it.description || it.qty || it.rate));
+
+  if (!newPoNo && !vendorName && !hasItems) {
+    return false;
+  }
+
+  const list = loadPOHistory();
+  const dupIdx = newPoNo
+    ? list.findIndex((item) => {
+        const poNo = (item.meta?.invoiceNo || "").trim();
+        return poNo && poNo.toLowerCase() === newPoNo.toLowerCase();
+      })
+    : -1;
+
+  const { logo: _logo, signature: _signature, stamp: _stamp, ...cleanPo } = poData;
+  const itemToStore = { ...cleanPo, savedAt: new Date().toISOString() };
+
+  if (dupIdx !== -1) {
+    list[dupIdx] = itemToStore;
+  } else {
+    list.unshift(itemToStore);
+  }
+
+  const trimmedList = list.slice(0, 50);
+
+  try {
+    localStorage.setItem(_key("easyinvoice_pohistory"), JSON.stringify(trimmedList));
+  } catch (storageErr) {
+    console.warn("localStorage quota exceeded in saveToPOHistory:", storageErr);
+    try {
+      cleanupLocalStorageQuota(_uid);
+      localStorage.setItem(_key("easyinvoice_pohistory"), JSON.stringify(trimmedList));
+    } catch {}
+  }
+
+  const currentUser = auth.currentUser;
+  if (currentUser?.uid && currentUser.uid !== "anon") {
+    const docRef = doc(db, "user_data", currentUser.uid);
+    setDoc(docRef, { easyinvoice_pohistory: trimmedList }, { merge: true }).catch((err) => {
+      console.warn("Firestore direct PO save warning:", err);
+    });
+  }
+
+  // Audit Logging
+  try {
+    const totalAmt = (cleanPo.items || []).reduce(
+      (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+      0
+    );
+    recordAuditLog({
+      entityType: "Purchase Order",
+      entityId: newPoNo || "DRAFT",
+      status: dupIdx !== -1 ? "Modified" : "Created",
+      details: {
+        customerName: cleanPo.buyer?.name || "",
+        totalAmount: totalAmt.toFixed(2),
+        currency: cleanPo.meta?.currency || "SAR",
+        itemsCount: (cleanPo.items || []).length,
+        source: dupIdx !== -1 ? "Purchase Order Overwrite / Save" : "Purchase Order Creation / Save",
+      },
+    });
+  } catch (auditErr) {
+    console.warn("Audit logging interceptor warning:", auditErr);
+  }
+
+  return true;
+}
+
+const DEFAULT_SO_DETAILS = {
+  deliveryTerms: "",
+  portOfLoading: "",
+  portOfDischarge: "",
+  origin: "",
+  shipment: "",
+  qtyUnit: "MTS",
+  rateUnit: "",
+};
+
+const DEFAULT_SO_TERMS = [
+  "Payment Terms: Advance / TT as agreed.",
+  "Origin: As specified above.",
+  "Quantity of Containers: As per shipment details.",
+  "Port of Loading: As specified above.",
+  "Port of Discharge: As specified above.",
+  "Shipment: 40 ft HC containers.",
+  "Delivery Terms: As specified above.",
+  "Validity: This Sales Order is valid for 7 days from the date of issue.",
+  "Inspection: Pre-shipment inspection at loading port if required.",
+];
+
+const DEFAULT_SO_BANK = {
+  bankName: "",
+  bankAddress: "",
+  accountNo: "",
+  swiftCode: "",
+};
+
+function loadSOHistory() {
+  try {
+    const raw = localStorage.getItem(_key("easyinvoice_sohistory"));
+    if (!raw) return [];
+    let list = JSON.parse(raw);
+    if (!Array.isArray(list)) list = [];
+    return list.filter((item) => {
+      if (!item) return false;
+      const soNo = (item.meta?.invoiceNo || "").trim();
+      const buyer = (item.buyer?.name || "").trim();
+      const hasItems = Array.isArray(item.items) && item.items.some((it) => it && (it.description || it.qty || it.rate));
+      return Boolean(soNo || buyer || hasItems);
+    });
+  } catch {
+    return [];
+  }
+}
+
+function saveToSOHistory(soData) {
+  const newSoNo = (soData.meta?.invoiceNo || "").trim();
+  const buyerName = (soData.buyer?.name || "").trim();
+  const hasItems = Array.isArray(soData.items) && soData.items.some((it) => it && (it.description || it.qty || it.rate));
+
+  if (!newSoNo && !buyerName && !hasItems) {
+    return false;
+  }
+
+  const list = loadSOHistory();
+  const dupIdx = newSoNo
+    ? list.findIndex((item) => {
+        const soNo = (item.meta?.invoiceNo || "").trim();
+        return soNo && soNo.toLowerCase() === newSoNo.toLowerCase();
+      })
+    : -1;
+
+  const { logo: _logo, signature: _signature, stamp: _stamp, ...cleanSo } = soData;
+  const itemToStore = { ...cleanSo, savedAt: new Date().toISOString() };
+
+  if (dupIdx !== -1) {
+    list[dupIdx] = itemToStore;
+  } else {
+    list.unshift(itemToStore);
+  }
+
+  const trimmedList = list.slice(0, 50);
+
+  try {
+    localStorage.setItem(_key("easyinvoice_sohistory"), JSON.stringify(trimmedList));
+  } catch (storageErr) {
+    console.warn("localStorage quota exceeded in saveToSOHistory:", storageErr);
+    try {
+      cleanupLocalStorageQuota(_uid);
+      localStorage.setItem(_key("easyinvoice_sohistory"), JSON.stringify(trimmedList));
+    } catch {}
+  }
+
+  const currentUser = auth.currentUser;
+  if (currentUser?.uid && currentUser.uid !== "anon") {
+    const docRef = doc(db, "user_data", currentUser.uid);
+    setDoc(docRef, { easyinvoice_sohistory: trimmedList }, { merge: true }).catch((err) => {
+      console.warn("Firestore direct SO save warning:", err);
+    });
+  }
+
+  // Audit Logging
+  try {
+    const totalAmt = (cleanSo.items || []).reduce(
+      (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+      0
+    );
+    recordAuditLog({
+      entityType: "Sales Order",
+      entityId: newSoNo || "DRAFT",
+      status: dupIdx !== -1 ? "Modified" : "Created",
+      details: {
+        customerName: cleanSo.buyer?.name || "",
+        totalAmount: totalAmt.toFixed(2),
+        currency: cleanSo.meta?.currency || "USD",
+        itemsCount: (cleanSo.items || []).length,
+        source: dupIdx !== -1 ? "Sales Order Overwrite / Save" : "Sales Order Creation / Save",
+      },
+    });
+  } catch (auditErr) {
+    console.warn("Audit logging interceptor warning:", auditErr);
+  }
+
+  return true;
+}
+
+const DEFAULT_PI_DETAILS = {
+  qtyUnit: "MTS",
+  rateUnit: "",
+};
+
+const DEFAULT_PI_TERMS = [
+  "Payment terms: Advance",
+  "Origin: Saudi Arabia.",
+  "4 containers will be delivered",
+  "Port of loading: Jeddah.",
+  "Port of discharge: Karachi",
+  "Shipment: 40 ft HC containers.",
+  "Delivery Terms: CNF Karachi",
+  "Container within Payload capacity",
+  "Inspection of material: By Buyer side",
+];
+
+const DEFAULT_PI_BANK = {
+  bankName: "",
+  bankAddress: "",
+  accountNo: "",
+  swiftCode: "",
+  iban: "",
+};
+
+function loadPIHistory() {
+  try {
+    const raw = localStorage.getItem(_key("easyinvoice_pihistory"));
+    if (!raw) return [];
+    let list = JSON.parse(raw);
+    if (!Array.isArray(list)) list = [];
+    return list.filter((item) => {
+      if (!item) return false;
+      const piNo = (item.meta?.invoiceNo || "").trim();
+      const buyer = (item.buyer?.name || "").trim();
+      const hasItems = Array.isArray(item.items) && item.items.some((it) => it && (it.description || it.qty || it.rate));
+      return Boolean(piNo || buyer || hasItems);
+    });
+  } catch {
+    return [];
+  }
+}
+
+function saveToPIHistory(piData) {
+  const newPiNo = (piData.meta?.invoiceNo || "").trim();
+  const buyerName = (piData.buyer?.name || "").trim();
+  const hasItems = Array.isArray(piData.items) && piData.items.some((it) => it && (it.description || it.qty || it.rate));
+
+  if (!newPiNo && !buyerName && !hasItems) {
+    return false;
+  }
+
+  const list = loadPIHistory();
+  const dupIdx = newPiNo
+    ? list.findIndex((item) => {
+        const piNo = (item.meta?.invoiceNo || "").trim();
+        return piNo && piNo.toLowerCase() === newPiNo.toLowerCase();
+      })
+    : -1;
+
+  const { logo: _logo, signature: _signature, stamp: _stamp, ...cleanPi } = piData;
+  const itemToStore = { ...cleanPi, savedAt: new Date().toISOString() };
+
+  if (dupIdx !== -1) {
+    list[dupIdx] = itemToStore;
+  } else {
+    list.unshift(itemToStore);
+  }
+
+  const trimmedList = list.slice(0, 50);
+
+  try {
+    localStorage.setItem(_key("easyinvoice_pihistory"), JSON.stringify(trimmedList));
+  } catch (storageErr) {
+    console.warn("localStorage quota exceeded in saveToPIHistory:", storageErr);
+    try {
+      cleanupLocalStorageQuota(_uid);
+      localStorage.setItem(_key("easyinvoice_pihistory"), JSON.stringify(trimmedList));
+    } catch {}
+  }
+
+  const currentUser = auth.currentUser;
+  if (currentUser?.uid && currentUser.uid !== "anon") {
+    const docRef = doc(db, "user_data", currentUser.uid);
+    setDoc(docRef, { easyinvoice_pihistory: trimmedList }, { merge: true }).catch((err) => {
+      console.warn("Firestore direct PI save warning:", err);
+    });
+  }
+
+  // Audit Logging
+  try {
+    const totalAmt = (cleanPi.items || []).reduce(
+      (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+      0
+    );
+    recordAuditLog({
+      entityType: "Proforma Invoice",
+      entityId: newPiNo || "DRAFT",
+      status: dupIdx !== -1 ? "Modified" : "Created",
+      details: {
+        customerName: cleanPi.buyer?.name || "",
+        totalAmount: totalAmt.toFixed(2),
+        currency: cleanPi.meta?.currency || "SAR",
+        itemsCount: (cleanPi.items || []).length,
+        source: dupIdx !== -1 ? "Proforma Invoice Overwrite / Save" : "Proforma Invoice Creation / Save",
       },
     });
   } catch (auditErr) {
@@ -651,14 +1004,44 @@ export default function App() {
   const [showHistory, setShowHistory] = useState(true);
   const [history, setHistory] = useState([]);
   const [isPackingMode, setIsPackingMode] = useState(false);
+  const [isPOMode, setIsPOMode] = useState(false);
+  const [isSOMode, setIsSOMode] = useState(false);
+  const [isPIMode, setIsPIMode] = useState(false);
   const [showPackingHistory, setShowPackingHistory] = useState(false);
+  const [showPOHistory, setShowPOHistory] = useState(false);
+  const [showSOHistory, setShowSOHistory] = useState(false);
+  const [showPIHistory, setShowPIHistory] = useState(false);
   const [showLogHistory, setShowLogHistory] = useState(false);
   const [packingHistory, setPackingHistory] = useState([]);
+  const [poHistory, setPoHistory] = useState([]);
+  const [soHistory, setSoHistory] = useState([]);
+  const [piHistory, setPiHistory] = useState([]);
+  const [poDetails, setPoDetails] = useState(DEFAULT_PO_DETAILS);
+  const [poTerms, setPoTerms] = useState(DEFAULT_PO_TERMS);
+  const [poBank, setPoBank] = useState(DEFAULT_PO_BANK);
+  const [soDetails, setSoDetails] = useState(DEFAULT_SO_DETAILS);
+  const [soTerms, setSoTerms] = useState(DEFAULT_SO_TERMS);
+  const [soBank, setSoBank] = useState(DEFAULT_SO_BANK);
+  const [piDetails, setPiDetails] = useState(DEFAULT_PI_DETAILS);
+  const [piTerms, setPiTerms] = useState(DEFAULT_PI_TERMS);
+  const [piBank, setPiBank] = useState(DEFAULT_PI_BANK);
+  const [poSearchQuery, setPoSearchQuery] = useState("");
+  const [showPOSearch, setShowPOSearch] = useState(false);
+  const [poSort, setPoSort] = useState("latest_created");
+  const [soSearchQuery, setSoSearchQuery] = useState("");
+  const [showSOSearch, setShowSOSearch] = useState(false);
+  const [soSort, setSoSort] = useState("latest_created");
+  const [piSearchQuery, setPiSearchQuery] = useState("");
+  const [showPISearch, setShowPISearch] = useState(false);
+  const [piSort, setPiSort] = useState("latest_created");
   const [activeOpts, setActiveOpts] = useState(null);
   const [toast, setToast] = useState("");
   const [showPackingPrompt, setShowPackingPrompt] = useState(false);
   const [invoiceThemeId, setInvoiceThemeId] = useState("classic");
   const [packingThemeId, setPackingThemeId] = useState("classic");
+  const [poThemeId, setPoThemeId] = useState("classic");
+  const [soThemeId, setSoThemeId] = useState("classic");
+  const [piThemeId, setPiThemeId] = useState("classic");
   const [editingIndex, setEditingIndex] = useState(null);
   const [invoiceSearchQuery, setInvoiceSearchQuery] = useState("");
   const [showInvoiceSearch, setShowInvoiceSearch] = useState(false);
@@ -672,30 +1055,93 @@ export default function App() {
     setShowLogHistory(true);
     setShowHistory(false);
     setShowPackingHistory(false);
+    setShowPOHistory(false);
+    setShowSOHistory(false);
+    setShowPIHistory(false);
     setQuickEntryMode(false);
     setIsPackingMode(false);
+    setIsPOMode(false);
+    setIsSOMode(false);
+    setIsPIMode(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const navigateToInvoices = () => {
     setShowLogHistory(false);
     setShowHistory(true);
     setShowPackingHistory(false);
+    setShowPOHistory(false);
+    setShowSOHistory(false);
+    setShowPIHistory(false);
     setQuickEntryMode(false);
     setIsPackingMode(false);
+    setIsPOMode(false);
+    setIsSOMode(false);
+    setIsPIMode(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const navigateToPacking = () => {
     setShowLogHistory(false);
     setShowHistory(false);
     setShowPackingHistory(true);
+    setShowPOHistory(false);
+    setShowSOHistory(false);
+    setShowPIHistory(false);
     setQuickEntryMode(false);
     setIsPackingMode(true);
+    setIsPOMode(false);
+    setIsSOMode(false);
+    setIsPIMode(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const navigateToPurchaseOrders = () => {
+    setShowLogHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    setShowPOHistory(true);
+    setShowSOHistory(false);
+    setShowPIHistory(false);
+    setQuickEntryMode(false);
+    setIsPackingMode(false);
+    setIsPOMode(true);
+    setIsSOMode(false);
+    setIsPIMode(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const navigateToSalesOrders = () => {
+    setShowLogHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    setShowPOHistory(false);
+    setShowSOHistory(true);
+    setShowPIHistory(false);
+    setQuickEntryMode(false);
+    setIsPackingMode(false);
+    setIsPOMode(false);
+    setIsSOMode(true);
+    setIsPIMode(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const navigateToProformaInvoices = () => {
+    setShowLogHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    setShowPOHistory(false);
+    setShowSOHistory(false);
+    setShowPIHistory(true);
+    setQuickEntryMode(false);
+    setIsPackingMode(false);
+    setIsPOMode(false);
+    setIsSOMode(false);
+    setIsPIMode(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const navigateToEditor = () => {
     setShowLogHistory(false);
     setShowHistory(false);
     setShowPackingHistory(false);
+    setShowPOHistory(false);
+    setShowSOHistory(false);
+    setShowPIHistory(false);
     setQuickEntryMode(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -740,19 +1186,41 @@ export default function App() {
     setPackingThemeId(id);
     try { localStorage.setItem(_uid + "_easyinvoice_packingTheme", id); } catch {}
   };
+  const selectPoTheme = (id) => {
+    setPoThemeId(id);
+    try { localStorage.setItem(_uid + "_easyinvoice_poTheme", id); } catch {}
+  };
+  const selectSoTheme = (id) => {
+    setSoThemeId(id);
+    try { localStorage.setItem(_uid + "_easyinvoice_soTheme", id); } catch {}
+  };
+  const selectPiTheme = (id) => {
+    setPiThemeId(id);
+    try { localStorage.setItem(_uid + "_easyinvoice_piTheme", id); } catch {}
+  };
   const activeInvoiceTheme = getInvoiceTheme(invoiceThemeId);
   const activePackingTheme = getPackingTheme(packingThemeId);
+  const activePoTheme = getPoTheme(poThemeId);
+  const activeSoTheme = getSoTheme(soThemeId);
+  const activePiTheme = getPiTheme(piThemeId);
   const ActiveInvoiceThemePreview = activeInvoiceTheme.preview;
+  const ActivePoThemePreview = activePoTheme.preview;
+  const ActiveSoThemePreview = activeSoTheme.preview;
+  const ActivePiThemePreview = activePiTheme.preview;
 
   // ---------- helpers ----------
-  const resetForNewDocument = (packingMode) => {
+  const resetForNewDocument = (mode) => {
+    const isPo = mode === "po";
+    const isSo = mode === "so";
+    const isPi = mode === "pi";
+    const packingMode = mode === true || mode === "packing";
     setBuyer(DEFAULT_BUYER);
     setNotifyParty(DEFAULT_NOTIFY_PARTY);
     setContainers([]);
     setMeta({
       invoiceNo: "",
       refNo: "",
-      date: "",
+      date: isPo || isSo || isPi ? new Date().toISOString().slice(0, 10) : "",
       supplierPo: "",
       poDate: "",
       transportType: "",
@@ -761,17 +1229,26 @@ export default function App() {
       finalDestination: "",
       packing: "",
       paymentTerms: "",
-      currency: "",
+      currency: isPo || isPi ? "SAR" : isSo ? "USD" : "",
       subunit: "",
       amountInWords: "",
       originOfGoods: "",
     });
     setBank({ accName: "", bankName: "", accNo: "", iban: "", swift: "", address: "" });
+    setPoDetails(DEFAULT_PO_DETAILS);
+    setPoTerms(DEFAULT_PO_TERMS);
+    setPoBank(DEFAULT_PO_BANK);
+    setSoDetails(DEFAULT_SO_DETAILS);
+    setSoTerms(DEFAULT_SO_TERMS);
+    setSoBank(DEFAULT_SO_BANK);
+    setPiDetails(DEFAULT_PI_DETAILS);
+    setPiTerms(DEFAULT_PI_TERMS);
+    setPiBank(DEFAULT_PI_BANK);
     setVatPercent("");
     setAdvancePercent("");
     setItems([{ description: "", qty: "", rate: "", per: "MTS" }]);
     setPackingItems([{ containerSeal: "", typeOfPacking: "", descriptionOfGoods: "", grossWeight: "", tareWeight: "", netWeight: "" }]);
-    setTitleText(packingMode ? "PACKING LIST" : "COMMERCIAL INVOICE");
+    setTitleText(isPi ? "PROFORMA INVOICE" : isSo ? "SALES ORDER" : isPo ? "PURCHASE ORDER" : packingMode ? "PACKING LIST" : "COMMERCIAL INVOICE");
     setEditingIndex(null);
   };
 
@@ -896,6 +1373,9 @@ export default function App() {
       }
       setHistory(loadHistory());
       setPackingHistory(loadPackingHistory());
+      setPoHistory(loadPOHistory());
+      setSoHistory(loadSOHistory());
+      setPiHistory(loadPIHistory());
       showToast(action === "save" ? "Quick entry saved!" : action === "download" ? "Quick entry downloaded!" : "Quick entry saved & downloaded!");
     } catch (err) {
       console.error("Quick entry action failed", err);
@@ -1142,6 +1622,119 @@ export default function App() {
     return list;
   }, [packingHistory, packingCustomerFilter, packingSearchQuery, packingSort, packingDateFilterType, packingDateFrom, packingDateTo]);
 
+  const processedPOs = useMemo(() => {
+    let list = [...poHistory];
+
+    if (poSearchQuery) {
+      const q = poSearchQuery.toLowerCase();
+      list = list.filter((po) => {
+        const dateStr = po.savedAt ? new Date(po.savedAt).toLocaleDateString() : "";
+        const poDateStr = po.meta?.date ? (fmtDate(po.meta.date) || po.meta.date).toLowerCase() : "";
+        const goodsStr = (po.items || []).map((it) => it.description || "").join(" ").toLowerCase();
+        return (
+          po.meta?.invoiceNo?.toLowerCase().includes(q) ||
+          po.meta?.refNo?.toLowerCase().includes(q) ||
+          po.buyer?.name?.toLowerCase().includes(q) ||
+          po.poDetails?.deliveryTerms?.toLowerCase().includes(q) ||
+          po.poDetails?.portOfLoading?.toLowerCase().includes(q) ||
+          po.poDetails?.portOfDischarge?.toLowerCase().includes(q) ||
+          dateStr.includes(q) ||
+          poDateStr.includes(q) ||
+          goodsStr.includes(q)
+        );
+      });
+    }
+
+    list.sort((a, b) => {
+      if (poSort === "oldest_created") {
+        return new Date(a.savedAt || 0).getTime() - new Date(b.savedAt || 0).getTime();
+      }
+      if (poSort === "latest_po_date") {
+        return parseDocDate(b.meta?.date) - parseDocDate(a.meta?.date);
+      }
+      if (poSort === "oldest_po_date") {
+        return parseDocDate(a.meta?.date) - parseDocDate(b.meta?.date);
+      }
+      return new Date(b.savedAt || 0).getTime() - new Date(a.savedAt || 0).getTime();
+    });
+
+    return list;
+  }, [poHistory, poSearchQuery, poSort]);
+
+  const processedSOs = useMemo(() => {
+    let list = [...soHistory];
+
+    if (soSearchQuery) {
+      const q = soSearchQuery.toLowerCase();
+      list = list.filter((so) => {
+        const dateStr = so.savedAt ? new Date(so.savedAt).toLocaleDateString() : "";
+        const soDateStr = so.meta?.date ? (fmtDate(so.meta.date) || so.meta.date).toLowerCase() : "";
+        const goodsStr = (so.items || []).map((it) => it.description || "").join(" ").toLowerCase();
+        return (
+          so.meta?.invoiceNo?.toLowerCase().includes(q) ||
+          so.meta?.refNo?.toLowerCase().includes(q) ||
+          so.buyer?.name?.toLowerCase().includes(q) ||
+          so.soDetails?.deliveryTerms?.toLowerCase().includes(q) ||
+          so.soDetails?.portOfLoading?.toLowerCase().includes(q) ||
+          so.soDetails?.portOfDischarge?.toLowerCase().includes(q) ||
+          dateStr.includes(q) ||
+          soDateStr.includes(q) ||
+          goodsStr.includes(q)
+        );
+      });
+    }
+
+    list.sort((a, b) => {
+      if (soSort === "oldest_created") {
+        return new Date(a.savedAt || 0).getTime() - new Date(b.savedAt || 0).getTime();
+      }
+      if (soSort === "latest_so_date") {
+        return parseDocDate(b.meta?.date) - parseDocDate(a.meta?.date);
+      }
+      if (soSort === "oldest_so_date") {
+        return parseDocDate(a.meta?.date) - parseDocDate(b.meta?.date);
+      }
+      return new Date(b.savedAt || 0).getTime() - new Date(a.savedAt || 0).getTime();
+    });
+
+    return list;
+  }, [soHistory, soSearchQuery, soSort]);
+
+  const processedPIs = useMemo(() => {
+    let list = [...piHistory];
+
+    if (piSearchQuery) {
+      const q = piSearchQuery.toLowerCase();
+      list = list.filter((pi) => {
+        const dateStr = pi.savedAt ? new Date(pi.savedAt).toLocaleDateString() : "";
+        const piDateStr = pi.meta?.date ? (fmtDate(pi.meta.date) || pi.meta.date).toLowerCase() : "";
+        const goodsStr = (pi.items || []).map((it) => it.description || "").join(" ").toLowerCase();
+        return (
+          pi.meta?.invoiceNo?.toLowerCase().includes(q) ||
+          pi.buyer?.name?.toLowerCase().includes(q) ||
+          dateStr.includes(q) ||
+          piDateStr.includes(q) ||
+          goodsStr.includes(q)
+        );
+      });
+    }
+
+    list.sort((a, b) => {
+      if (piSort === "oldest_created") {
+        return new Date(a.savedAt || 0).getTime() - new Date(b.savedAt || 0).getTime();
+      }
+      if (piSort === "latest_pi_date") {
+        return parseDocDate(b.meta?.date) - parseDocDate(a.meta?.date);
+      }
+      if (piSort === "oldest_pi_date") {
+        return parseDocDate(a.meta?.date) - parseDocDate(b.meta?.date);
+      }
+      return new Date(b.savedAt || 0).getTime() - new Date(a.savedAt || 0).getTime();
+    });
+
+    return list;
+  }, [piHistory, piSearchQuery, piSort]);
+
   const blankRows = Math.max(0, 5 - items.length);
 
   // ---------- Build invoice data (shared by save & download) ----------
@@ -1290,6 +1883,513 @@ export default function App() {
     const saved = saveToPackingHistory(data);
     setPackingHistory(loadPackingHistory());
     showToast(saved ? "Packing List saved!" : "Duplicate invoice/reference no — not saved");
+  };
+
+  // ---------- Purchase Order Handlers ----------
+  const buildPoData = () => ({
+    seller,
+    buyer,
+    meta,
+    poDetails,
+    items,
+    poTerms,
+    poBank,
+    logo,
+    signature,
+    stamp,
+    logoWidth,
+    logoHeight,
+    sigWidth,
+    sigHeight,
+    stampWidth,
+    stampHeight,
+    titleText: titleText || "PURCHASE ORDER",
+    poThemeId,
+  });
+
+  const handleSavePO = () => {
+    const data = buildPoData();
+    const saved = saveToPOHistory(data);
+    setPoHistory(loadPOHistory());
+    showToast(saved ? "Purchase Order saved!" : "Enter PO Number, Vendor, or Items to save");
+  };
+
+  const handleUpdatePO = () => {
+    if (editingIndex === null) return;
+    const list = loadPOHistory();
+    const data = buildPoData();
+    const { logo: _l, signature: _s, stamp: _st, ...cleanData } = data;
+    const itemToStore = { ...cleanData, savedAt: new Date().toISOString() };
+    if (editingIndex >= 0 && editingIndex < list.length) {
+      list[editingIndex] = itemToStore;
+    } else {
+      list.unshift(itemToStore);
+    }
+    try {
+      localStorage.setItem(_key("easyinvoice_pohistory"), JSON.stringify(list));
+    } catch {}
+    setPoHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_pohistory: list }, { merge: true }).catch(() => {});
+    }
+
+    try {
+      const totalAmt = (items || []).reduce(
+        (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+        0
+      );
+      recordAuditLog({
+        entityType: "Purchase Order",
+        entityId: meta?.invoiceNo || "DRAFT",
+        status: "Modified",
+        details: {
+          customerName: buyer?.name || "",
+          totalAmount: totalAmt.toFixed(2),
+          currency: meta?.currency || "SAR",
+          itemsCount: (items || []).length,
+          source: "Purchase Order Editor / Update",
+        },
+      });
+    } catch {}
+
+    setEditingIndex(null);
+    setShowPOHistory(true);
+    setIsPOMode(false);
+    showToast("Purchase Order updated!");
+  };
+
+  const handleDownloadPO = async () => {
+    setPdfBusy(true);
+    setPdfError("");
+    try {
+      const poData = buildPoData();
+      await activePoTheme.pdf(poData);
+      saveToPOHistory(poData);
+      setPoHistory(loadPOHistory());
+      setSoHistory(loadSOHistory());
+      setPiHistory(loadPIHistory());
+      showToast("Purchase Order PDF downloaded & saved!");
+    } catch (err) {
+      console.error("PO PDF generation failed", err);
+      setPdfError("PDF generation failed. Try 'Print instead' and choose Save as PDF.");
+    }
+    setPdfBusy(false);
+  };
+
+  const handleEditPO = (po, origIdx) => {
+    if (!po) return;
+    setBuyer(po.buyer || DEFAULT_BUYER);
+    setMeta(po.meta || { invoiceNo: "", refNo: "", date: "", poDate: "", currency: "SAR", amountInWords: "" });
+    setPoDetails(po.poDetails || DEFAULT_PO_DETAILS);
+    setItems(Array.isArray(po.items) && po.items.length > 0 ? po.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setPoTerms(Array.isArray(po.poTerms) && po.poTerms.length > 0 ? po.poTerms : DEFAULT_PO_TERMS);
+    setPoBank(po.poBank || DEFAULT_PO_BANK);
+    setTitleText(po.titleText || "PURCHASE ORDER");
+    if (po.poThemeId) setPoThemeId(po.poThemeId);
+    setEditingIndex(origIdx);
+    setIsPOMode(true);
+    setIsPackingMode(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleDuplicatePO = (po) => {
+    if (!po) return;
+    setBuyer(po.buyer || DEFAULT_BUYER);
+    setMeta({ ...(po.meta || {}), invoiceNo: "", date: new Date().toISOString().slice(0, 10) });
+    setPoDetails(po.poDetails || DEFAULT_PO_DETAILS);
+    setItems(Array.isArray(po.items) && po.items.length > 0 ? po.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setPoTerms(Array.isArray(po.poTerms) && po.poTerms.length > 0 ? po.poTerms : DEFAULT_PO_TERMS);
+    setPoBank(po.poBank || DEFAULT_PO_BANK);
+    setTitleText(po.titleText || "PURCHASE ORDER");
+    if (po.poThemeId) setPoThemeId(po.poThemeId);
+    setEditingIndex(null);
+    setIsPOMode(true);
+    setIsPackingMode(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("Duplicated PO — enter a new PO Number & save!");
+  };
+
+  const handleDeletePO = (origIdx) => {
+    const list = loadPOHistory();
+    const deletedPo = list[origIdx];
+    list.splice(origIdx, 1);
+    try {
+      localStorage.setItem(_key("easyinvoice_pohistory"), JSON.stringify(list));
+    } catch {}
+    setPoHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_pohistory: list }, { merge: true }).catch(() => {});
+    }
+
+    if (deletedPo) {
+      try {
+        recordAuditLog({
+          entityType: "Purchase Order",
+          entityId: deletedPo.meta?.invoiceNo || "DRAFT",
+          status: "Deleted",
+          details: {
+            customerName: deletedPo.buyer?.name || "",
+            currency: deletedPo.meta?.currency || "SAR",
+            itemsCount: (deletedPo.items || []).length,
+            source: "Purchase Orders List / Delete",
+          },
+        });
+      } catch {}
+    }
+    showToast("Purchase Order deleted.");
+  };
+
+  // ---------- Sales Order Handlers ----------
+  const buildSoData = () => ({
+    seller,
+    buyer,
+    meta,
+    soDetails,
+    items,
+    soTerms,
+    soBank,
+    logo,
+    signature,
+    stamp,
+    logoWidth,
+    logoHeight,
+    sigWidth,
+    sigHeight,
+    stampWidth,
+    stampHeight,
+    titleText: titleText || "SALES ORDER",
+    soThemeId,
+  });
+
+  const handleSaveSO = () => {
+    const data = buildSoData();
+    const saved = saveToSOHistory(data);
+    setSoHistory(loadSOHistory());
+    showToast(saved ? "Sales Order saved!" : "Enter SO Number, Buyer, or Items to save");
+  };
+
+  const handleUpdateSO = () => {
+    if (editingIndex === null) return;
+    const list = loadSOHistory();
+    const data = buildSoData();
+    const { logo: _l, signature: _s, stamp: _st, ...cleanData } = data;
+    const itemToStore = { ...cleanData, savedAt: new Date().toISOString() };
+    if (editingIndex >= 0 && editingIndex < list.length) {
+      list[editingIndex] = itemToStore;
+    } else {
+      list.unshift(itemToStore);
+    }
+    try {
+      localStorage.setItem(_key("easyinvoice_sohistory"), JSON.stringify(list));
+    } catch {}
+    setSoHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_sohistory: list }, { merge: true }).catch(() => {});
+    }
+
+    try {
+      const totalAmt = (items || []).reduce(
+        (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+        0
+      );
+      recordAuditLog({
+        entityType: "Sales Order",
+        entityId: meta?.invoiceNo || "DRAFT",
+        status: "Modified",
+        details: {
+          customerName: buyer?.name || "",
+          totalAmount: totalAmt.toFixed(2),
+          currency: meta?.currency || "USD",
+          itemsCount: (items || []).length,
+          source: "Sales Order Editor / Update",
+        },
+      });
+    } catch {}
+
+    setEditingIndex(null);
+    setShowSOHistory(true);
+    setIsSOMode(false);
+    showToast("Sales Order updated!");
+  };
+
+  const handleDownloadSO = async () => {
+    setPdfBusy(true);
+    setPdfError("");
+    try {
+      const soData = buildSoData();
+      await activeSoTheme.pdf(soData);
+      saveToSOHistory(soData);
+      setSoHistory(loadSOHistory());
+      setPiHistory(loadPIHistory());
+      showToast("Sales Order PDF downloaded & saved!");
+    } catch (err) {
+      console.error("SO PDF generation failed", err);
+      setPdfError("PDF generation failed. Try 'Print instead' and choose Save as PDF.");
+    }
+    setPdfBusy(false);
+  };
+
+  const handleEditSO = (so, origIdx) => {
+    if (!so) return;
+    setBuyer(so.buyer || DEFAULT_BUYER);
+    setMeta(so.meta || { invoiceNo: "", refNo: "", date: "", poDate: "", currency: "USD", amountInWords: "" });
+    setSoDetails(so.soDetails || DEFAULT_SO_DETAILS);
+    setItems(Array.isArray(so.items) && so.items.length > 0 ? so.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setSoTerms(Array.isArray(so.soTerms) && so.soTerms.length > 0 ? so.soTerms : DEFAULT_SO_TERMS);
+    setSoBank(so.soBank || DEFAULT_SO_BANK);
+    setTitleText(so.titleText || "SALES ORDER");
+    if (so.soThemeId) setSoThemeId(so.soThemeId);
+    setEditingIndex(origIdx);
+    setIsSOMode(true);
+    setIsPOMode(false);
+    setIsPackingMode(false);
+    setShowSOHistory(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleDuplicateSO = (so) => {
+    if (!so) return;
+    setBuyer(so.buyer || DEFAULT_BUYER);
+    setMeta({ ...(so.meta || {}), invoiceNo: "", date: new Date().toISOString().slice(0, 10) });
+    setSoDetails(so.soDetails || DEFAULT_SO_DETAILS);
+    setItems(Array.isArray(so.items) && so.items.length > 0 ? so.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setSoTerms(Array.isArray(so.soTerms) && so.soTerms.length > 0 ? so.soTerms : DEFAULT_SO_TERMS);
+    setSoBank(so.soBank || DEFAULT_SO_BANK);
+    setTitleText(so.titleText || "SALES ORDER");
+    if (so.soThemeId) setSoThemeId(so.soThemeId);
+    setEditingIndex(null);
+    setIsSOMode(true);
+    setIsPOMode(false);
+    setIsPackingMode(false);
+    setShowSOHistory(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("Duplicated SO — enter a new SO Number & save!");
+  };
+
+  const handleDeleteSO = (origIdx) => {
+    const list = loadSOHistory();
+    const deletedSo = list[origIdx];
+    list.splice(origIdx, 1);
+    try {
+      localStorage.setItem(_key("easyinvoice_sohistory"), JSON.stringify(list));
+    } catch {}
+    setSoHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_sohistory: list }, { merge: true }).catch(() => {});
+    }
+
+    if (deletedSo) {
+      try {
+        recordAuditLog({
+          entityType: "Sales Order",
+          entityId: deletedSo.meta?.invoiceNo || "DRAFT",
+          status: "Deleted",
+          details: {
+            customerName: deletedSo.buyer?.name || "",
+            currency: deletedSo.meta?.currency || "USD",
+            itemsCount: (deletedSo.items || []).length,
+            source: "Sales Orders List / Delete",
+          },
+        });
+      } catch {}
+    }
+    showToast("Sales Order deleted.");
+  };
+
+  // ---------- Proforma Invoice Handlers ----------
+  const buildPiData = () => ({
+    seller,
+    buyer,
+    meta,
+    piDetails,
+    items,
+    piTerms,
+    piBank,
+    logo,
+    signature,
+    stamp,
+    logoWidth,
+    logoHeight,
+    sigWidth,
+    sigHeight,
+    stampWidth,
+    stampHeight,
+    titleText: titleText || "PROFORMA INVOICE",
+    piThemeId,
+  });
+
+  const handleSavePI = () => {
+    const data = buildPiData();
+    const saved = saveToPIHistory(data);
+    setPiHistory(loadPIHistory());
+    showToast(saved ? "Proforma Invoice saved!" : "Enter Invoice No, Buyer, or Items to save");
+  };
+
+  const handleUpdatePI = () => {
+    if (editingIndex === null) return;
+    const list = loadPIHistory();
+    const data = buildPiData();
+    const { logo: _l, signature: _s, stamp: _st, ...cleanData } = data;
+    const itemToStore = { ...cleanData, savedAt: new Date().toISOString() };
+    if (editingIndex >= 0 && editingIndex < list.length) {
+      list[editingIndex] = itemToStore;
+    } else {
+      list.unshift(itemToStore);
+    }
+    try {
+      localStorage.setItem(_key("easyinvoice_pihistory"), JSON.stringify(list));
+    } catch {}
+    setPiHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_pihistory: list }, { merge: true }).catch(() => {});
+    }
+
+    try {
+      const totalAmt = (items || []).reduce(
+        (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+        0
+      );
+      recordAuditLog({
+        entityType: "Proforma Invoice",
+        entityId: meta?.invoiceNo || "DRAFT",
+        status: "Modified",
+        details: {
+          customerName: buyer?.name || "",
+          totalAmount: totalAmt.toFixed(2),
+          currency: meta?.currency || "SAR",
+          itemsCount: (items || []).length,
+          source: "Proforma Invoice Editor / Update",
+        },
+      });
+    } catch {}
+
+    setEditingIndex(null);
+    setShowPIHistory(true);
+    setIsPIMode(false);
+    showToast("Proforma Invoice updated!");
+  };
+
+  const handleDownloadPI = async () => {
+    setPdfBusy(true);
+    setPdfError("");
+    try {
+      const piData = buildPiData();
+      await activePiTheme.pdf(piData);
+      saveToPIHistory(piData);
+      setPiHistory(loadPIHistory());
+      showToast("Proforma Invoice PDF downloaded & saved!");
+    } catch (err) {
+      console.error("PI PDF generation failed", err);
+      setPdfError("PDF generation failed. Try 'Print instead' and choose Save as PDF.");
+    }
+    setPdfBusy(false);
+  };
+
+  const handleEditPI = (pi, origIdx) => {
+    if (!pi) return;
+    setBuyer(pi.buyer || DEFAULT_BUYER);
+    setMeta(pi.meta || { invoiceNo: "", refNo: "", date: "", poDate: "", currency: "SAR", amountInWords: "" });
+    setPiDetails(pi.piDetails || DEFAULT_PI_DETAILS);
+    setItems(Array.isArray(pi.items) && pi.items.length > 0 ? pi.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setPiTerms(Array.isArray(pi.piTerms) && pi.piTerms.length > 0 ? pi.piTerms : DEFAULT_PI_TERMS);
+    setPiBank(pi.piBank || DEFAULT_PI_BANK);
+    setTitleText(pi.titleText || "PROFORMA INVOICE");
+    if (pi.piThemeId) setPiThemeId(pi.piThemeId);
+    setEditingIndex(origIdx);
+    setIsPIMode(true);
+    setIsSOMode(false);
+    setIsPOMode(false);
+    setIsPackingMode(false);
+    setShowPIHistory(false);
+    setShowSOHistory(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleDuplicatePI = (pi) => {
+    if (!pi) return;
+    setBuyer(pi.buyer || DEFAULT_BUYER);
+    setMeta({ ...(pi.meta || {}), invoiceNo: "", date: new Date().toISOString().slice(0, 10) });
+    setPiDetails(pi.piDetails || DEFAULT_PI_DETAILS);
+    setItems(Array.isArray(pi.items) && pi.items.length > 0 ? pi.items : [{ description: "", qty: "", rate: "", per: "MTS" }]);
+    setPiTerms(Array.isArray(pi.piTerms) && pi.piTerms.length > 0 ? pi.piTerms : DEFAULT_PI_TERMS);
+    setPiBank(pi.piBank || DEFAULT_PI_BANK);
+    setTitleText(pi.titleText || "PROFORMA INVOICE");
+    if (pi.piThemeId) setPiThemeId(pi.piThemeId);
+    setEditingIndex(null);
+    setIsPIMode(true);
+    setIsSOMode(false);
+    setIsPOMode(false);
+    setIsPackingMode(false);
+    setShowPIHistory(false);
+    setShowSOHistory(false);
+    setShowPOHistory(false);
+    setShowHistory(false);
+    setShowPackingHistory(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("Duplicated PI — enter a new Invoice No & save!");
+  };
+
+  const handleDeletePI = (origIdx) => {
+    const list = loadPIHistory();
+    const deletedPi = list[origIdx];
+    list.splice(origIdx, 1);
+    try {
+      localStorage.setItem(_key("easyinvoice_pihistory"), JSON.stringify(list));
+    } catch {}
+    setPiHistory(list);
+
+    const currentUser = auth.currentUser;
+    if (currentUser?.uid && currentUser.uid !== "anon") {
+      const docRef = doc(db, "user_data", currentUser.uid);
+      setDoc(docRef, { easyinvoice_pihistory: list }, { merge: true }).catch(() => {});
+    }
+
+    if (deletedPi) {
+      try {
+        recordAuditLog({
+          entityType: "Proforma Invoice",
+          entityId: deletedPi.meta?.invoiceNo || "DRAFT",
+          status: "Deleted",
+          details: {
+            customerName: deletedPi.buyer?.name || "",
+            currency: deletedPi.meta?.currency || "SAR",
+            itemsCount: (deletedPi.items || []).length,
+            source: "Proforma Invoices List / Delete",
+          },
+        });
+      } catch {}
+    }
+    showToast("Proforma Invoice deleted.");
   };
 
   const handleDownloadPackingList = async () => {
@@ -1683,6 +2783,12 @@ export default function App() {
         setInvoiceThemeId(savedInvTheme || "classic");
         const savedPackTheme = localStorage.getItem(_uid + "_easyinvoice_packingTheme");
         setPackingThemeId(savedPackTheme || "classic");
+        const savedPoTheme = localStorage.getItem(_uid + "_easyinvoice_poTheme");
+        setPoThemeId(savedPoTheme || "classic");
+        const savedSoTheme = localStorage.getItem(_uid + "_easyinvoice_soTheme");
+        setSoThemeId(savedSoTheme || "classic");
+        const savedPiTheme = localStorage.getItem(_uid + "_easyinvoice_piTheme");
+        setPiThemeId(savedPiTheme || "classic");
 
         const savedContainers = localStorage.getItem(_uid + "_easyinvoice_containers");
         if (savedContainers) {
@@ -1722,6 +2828,9 @@ export default function App() {
       }
       setHistory(loadHistory());
       setPackingHistory(loadPackingHistory());
+      setPoHistory(loadPOHistory());
+      setSoHistory(loadSOHistory());
+      setPiHistory(loadPIHistory());
       optimizeStoredImages(user.uid);
       cleanupLocalStorageQuota(user.uid);
     } else {
@@ -1737,20 +2846,53 @@ export default function App() {
       setBank(DEFAULT_BANK);
       setHistory([]);
       setPackingHistory([]);
+      setPoHistory([]);
+      setSoHistory([]);
+      setPiHistory([]);
       setSelectedInvoiceKeys([]);
       setEditingIndex(null);
     }
   }, [user]);
 
-  // Leaving packing mode must not leave the packing heading on the invoice editor
+  // Leaving packing/PO/SO/PI mode must not leave their heading on the invoice editor
   useEffect(() => {
-    if (isPackingMode) return;
+    if (isPackingMode || isPOMode || isSOMode || isPIMode) return;
     setTitleText((prev) =>
-      prev === "PACKING LIST"
+      prev === "PACKING LIST" || prev === "PURCHASE ORDER" || prev === "SALES ORDER" || prev === "PROFORMA INVOICE"
         ? localStorage.getItem(_uid + "_easyinvoice_titleText") || "COMMERCIAL INVOICE"
         : prev
     );
-  }, [isPackingMode]);
+  }, [isPackingMode, isPOMode, isSOMode, isPIMode]);
+
+  // Entering PO mode should default heading to PURCHASE ORDER
+  useEffect(() => {
+    if (!isPOMode) return;
+    setTitleText((prev) =>
+      !prev || ["COMMERCIAL INVOICE", "INVOICE", "TAX INVOICE", "PROFORMA INVOICE", "PACKING LIST", "SALES ORDER"].includes(prev)
+        ? "PURCHASE ORDER"
+        : prev
+    );
+  }, [isPOMode]);
+
+  // Entering SO mode should default heading to SALES ORDER
+  useEffect(() => {
+    if (!isSOMode) return;
+    setTitleText((prev) =>
+      !prev || ["COMMERCIAL INVOICE", "INVOICE", "TAX INVOICE", "PROFORMA INVOICE", "PACKING LIST", "PURCHASE ORDER"].includes(prev)
+        ? "SALES ORDER"
+        : prev
+    );
+  }, [isSOMode]);
+
+  // Entering PI mode should default heading to PROFORMA INVOICE
+  useEffect(() => {
+    if (!isPIMode) return;
+    setTitleText((prev) =>
+      !prev || ["COMMERCIAL INVOICE", "INVOICE", "TAX INVOICE", "PACKING LIST", "PURCHASE ORDER", "SALES ORDER"].includes(prev)
+        ? "PROFORMA INVOICE"
+        : prev
+    );
+  }, [isPIMode]);
 
   // Sync to Firebase on local changes (Monkey-patching localStorage)
   useEffect(() => {
@@ -1921,6 +3063,39 @@ export default function App() {
             return Boolean(no || buyer || hasItems);
           });
           setPackingHistory(validPacking);
+        }
+
+        if (Array.isArray(data.easyinvoice_pohistory)) {
+          const validPOs = data.easyinvoice_pohistory.filter((po) => {
+            if (!po) return false;
+            const no = (po.meta?.invoiceNo || "").trim();
+            const buyer = (po.buyer?.name || "").trim();
+            const hasItems = Array.isArray(po.items) && po.items.some((it) => it && (it.description || it.qty || it.rate));
+            return Boolean(no || buyer || hasItems);
+          });
+          setPoHistory(validPOs);
+        }
+
+        if (Array.isArray(data.easyinvoice_sohistory)) {
+          const validSOs = data.easyinvoice_sohistory.filter((so) => {
+            if (!so) return false;
+            const no = (so.meta?.invoiceNo || "").trim();
+            const buyer = (so.buyer?.name || "").trim();
+            const hasItems = Array.isArray(so.items) && so.items.some((it) => it && (it.description || it.qty || it.rate));
+            return Boolean(no || buyer || hasItems);
+          });
+          setSoHistory(validSOs);
+        }
+
+        if (Array.isArray(data.easyinvoice_pihistory)) {
+          const validPIs = data.easyinvoice_pihistory.filter((pi) => {
+            if (!pi) return false;
+            const no = (pi.meta?.invoiceNo || "").trim();
+            const buyer = (pi.buyer?.name || "").trim();
+            const hasItems = Array.isArray(pi.items) && pi.items.some((it) => it && (it.description || it.qty || it.rate));
+            return Boolean(no || buyer || hasItems);
+          });
+          setPiHistory(validPIs);
         }
 
         if (data.easyinvoice_company) {
@@ -2199,6 +3374,9 @@ export default function App() {
           setBuyer={setBuyer}
           onBackToInvoices={navigateToInvoices}
           onBackToPacking={navigateToPacking}
+          onBackToPurchaseOrders={navigateToPurchaseOrders}
+          onBackToSalesOrders={navigateToSalesOrders}
+          onBackToProformaInvoices={navigateToProformaInvoices}
           onBackToEditor={navigateToEditor}
           onDataChange={() => setSyncCounter((c) => c + 1)}
         />
@@ -2343,6 +3521,63 @@ export default function App() {
                 🔍
               </button>
               <button
+                onClick={navigateToPurchaseOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#991b1b",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Purchase Orders"
+              >
+                🛒 Purchase Orders
+              </button>
+              <button
+                onClick={navigateToSalesOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#065f46",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Sales Orders"
+              >
+                📋 Sales Orders
+              </button>
+              <button
+                onClick={navigateToProformaInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1e3a8a",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Proforma Invoices"
+              >
+                📑 Proforma Invoices
+              </button>
+              <button
                 onClick={navigateToLogHistory}
                 style={{
                   padding: "8px 14px",
@@ -2361,7 +3596,7 @@ export default function App() {
               >
                 📜 Log History
               </button>
-              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={() => { setShowPackingHistory(true); setShowHistory(false); setIsPackingMode(true); }} onInvoiceListClick={() => { setShowHistory(true); setShowPackingHistory(false); setIsPackingMode(false); }} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
+              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={navigateToPacking} onInvoiceListClick={navigateToInvoices} onPurchaseOrderClick={navigateToPurchaseOrders} onSalesOrderClick={navigateToSalesOrders} onProformaInvoiceClick={navigateToProformaInvoices} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
               <button
                 onClick={() => setShowDetailMode((prev) => !prev)}
                 style={{
@@ -3187,6 +4422,63 @@ export default function App() {
                 🔍
               </button>
               <button
+                onClick={navigateToPurchaseOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#991b1b",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Purchase Orders"
+              >
+                🛒 Purchase Orders
+              </button>
+              <button
+                onClick={navigateToSalesOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#065f46",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Sales Orders"
+              >
+                📋 Sales Orders
+              </button>
+              <button
+                onClick={navigateToProformaInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1e3a8a",
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+                title="View Proforma Invoices"
+              >
+                📑 Proforma Invoices
+              </button>
+              <button
                 onClick={navigateToLogHistory}
                 style={{
                   padding: "8px 14px",
@@ -3205,7 +4497,7 @@ export default function App() {
               >
                 📜 Log History
               </button>
-              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={() => { setShowPackingHistory(true); setShowHistory(false); setIsPackingMode(true); }} onInvoiceListClick={() => { setShowHistory(true); setShowPackingHistory(false); setIsPackingMode(false); }} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
+              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={navigateToPacking} onInvoiceListClick={navigateToInvoices} onPurchaseOrderClick={navigateToPurchaseOrders} onSalesOrderClick={navigateToSalesOrders} onProformaInvoiceClick={navigateToProformaInvoices} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
               <button onClick={openQuickEntry} style={{ padding: "10px 14px", fontSize: 13, fontWeight: 700, border: "1px solid #1a4fa0", borderRadius: 8, background: "#eef4ff", color: "#1a4fa0", cursor: "pointer" }}>⚡ Quick Entry</button>
               <button
                 onClick={() => {
@@ -3565,7 +4857,948 @@ export default function App() {
         </div>
       )}
 
-      {!showLogHistory && !quickEntryMode && !showHistory && !showPackingHistory && (
+      {!showLogHistory && !quickEntryMode && showPOHistory && (
+        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "32px 24px" }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
+              marginBottom: 24,
+            }}
+          >
+            <div>
+              <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900, letterSpacing: "-0.5px", color: "#1c1c1c" }}>
+                Purchase Orders
+              </h1>
+              <p style={{ margin: "4px 0 0", fontSize: 13, color: "#666" }}>
+                Create, manage, edit, duplicate, and download your Purchase Orders.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              {showPOSearch && (
+                <input
+                  type="text"
+                  placeholder="Search POs, vendors, ports..."
+                  value={poSearchQuery}
+                  onChange={(e) => setPoSearchQuery(e.target.value)}
+                  style={{
+                    padding: "8px 12px",
+                    fontSize: 13,
+                    border: "1px solid #1c1c1c",
+                    borderRadius: 8,
+                    outline: "none",
+                    width: 210,
+                  }}
+                  autoFocus
+                />
+              )}
+              <button
+                onClick={() => {
+                  setShowPOSearch(!showPOSearch);
+                  if (showPOSearch) setPoSearchQuery("");
+                }}
+                style={{
+                  padding: "8px 10px",
+                  fontSize: 14,
+                  border: "1px solid #1c1c1c",
+                  borderRadius: 8,
+                  background: showPOSearch ? "#1c1c1c" : "#fff",
+                  color: showPOSearch ? "#fff" : "#1c1c1c",
+                  cursor: "pointer",
+                }}
+                title="Search Purchase Orders"
+              >
+                🔍
+              </button>
+              <button
+                onClick={navigateToInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📄 Invoices
+              </button>
+              <button
+                onClick={navigateToLogHistory}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📜 Log History
+              </button>
+              <ManagementMenu
+                uid={user?.uid || ""}
+                sellers={seller}
+                setSellers={setSeller}
+                setBuyer={setBuyer}
+                onPackingListClick={navigateToPacking}
+                onInvoiceListClick={navigateToInvoices}
+                onPurchaseOrderClick={navigateToPurchaseOrders}
+                onSalesOrderClick={navigateToSalesOrders}
+                onProformaInvoiceClick={navigateToProformaInvoices}
+                onLogHistoryClick={navigateToLogHistory}
+                onDataChange={() => setSyncCounter((c) => c + 1)}
+              />
+              <button
+                onClick={() => {
+                  resetForNewDocument("po");
+                  setShowPOHistory(false);
+                  setShowHistory(false);
+                  setShowPackingHistory(false);
+                  setIsPackingMode(false);
+                  setIsPOMode(true);
+                }}
+                style={{
+                  padding: "10px 20px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#991b1b",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + New Purchase Order
+              </button>
+            </div>
+          </div>
+
+          {poHistory.length > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
+              <div style={{ fontSize: 13, color: "#666", fontWeight: 600 }}>
+                Showing {processedPOs.length} of {poHistory.length} Purchase Order{poHistory.length === 1 ? "" : "s"}
+              </div>
+              <select
+                value={poSort}
+                onChange={(e) => setPoSort(e.target.value)}
+                style={{ padding: "7px 12px", fontSize: 12, borderRadius: 7, border: "1px solid #d1d5db", background: "#fff", fontWeight: 600 }}
+              >
+                <option value="latest_created">Sort: Latest Created</option>
+                <option value="oldest_created">Sort: Oldest Created</option>
+                <option value="latest_po_date">Sort: Latest PO Date</option>
+                <option value="oldest_po_date">Sort: Oldest PO Date</option>
+              </select>
+            </div>
+          )}
+
+          {poHistory.length === 0 ? (
+            <div
+              style={{
+                background: "#fff",
+                borderRadius: 12,
+                padding: "60px 24px",
+                textAlign: "center",
+                border: "1px solid #e5e7eb",
+              }}
+            >
+              <div style={{ fontSize: 40, marginBottom: 12 }}>🛒</div>
+              <div style={{ fontSize: 17, fontWeight: 700, color: "#1c1c1c", marginBottom: 6 }}>
+                No Purchase Orders yet
+              </div>
+              <div style={{ fontSize: 13, color: "#666", marginBottom: 20 }}>
+                Create your first professional Purchase Order with themes, shipment details, terms, and supplier bank details.
+              </div>
+              <button
+                onClick={() => {
+                  resetForNewDocument("po");
+                  setShowPOHistory(false);
+                  setIsPOMode(true);
+                  setIsPackingMode(false);
+                }}
+                style={{
+                  padding: "10px 22px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#991b1b",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + Create Purchase Order
+              </button>
+            </div>
+          ) : processedPOs.length === 0 ? (
+            <div style={{ background: "#fff", borderRadius: 12, padding: 40, textAlign: "center", border: "1px solid #e5e7eb", color: "#666" }}>
+              No Purchase Orders match "{poSearchQuery}".
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 12 }}>
+              {processedPOs.map((po, idx) => {
+                const origIdx = poHistory.indexOf(po);
+                const totalAmt = (po.items || []).reduce(
+                  (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+                  0
+                );
+                const currency = (po.meta?.currency || "SAR").toUpperCase();
+                return (
+                  <div
+                    key={(po.meta?.invoiceNo || "po") + "_" + idx}
+                    style={{
+                      background: "#fff",
+                      border: "1px solid #e5e7eb",
+                      borderRadius: 10,
+                      padding: "16px 20px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 14,
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                    }}
+                  >
+                    <div style={{ minWidth: 220, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 15, fontWeight: 800, color: "#991b1b" }}>
+                          PO #{po.meta?.invoiceNo || "DRAFT"}
+                        </span>
+                        {po.meta?.refNo && (
+                          <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 99, background: "#f3f4f6", color: "#374151" }}>
+                            Ref PI: {po.meta.refNo}
+                          </span>
+                        )}
+                        {po.poDetails?.deliveryTerms && (
+                          <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 99, background: "#fef2f2", color: "#991b1b" }}>
+                            {po.poDetails.deliveryTerms}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: "#111827", marginTop: 4 }}>
+                        {po.buyer?.name || "Unnamed Vendor / Supplier"}
+                      </div>
+                      <div style={{ fontSize: 12, color: "#6b7280", marginTop: 3 }}>
+                        PO Date: {fmtDate(po.meta?.date) || "—"}
+                        {po.poDetails?.portOfLoading || po.poDetails?.portOfDischarge
+                          ? `  ·  ${po.poDetails?.portOfLoading || "?"} → ${po.poDetails?.portOfDischarge || "?"}`
+                          : ""}
+                        {po.savedAt ? `  ·  Saved ${new Date(po.savedAt).toLocaleDateString()}` : ""}
+                      </div>
+                    </div>
+
+                    <div style={{ textAlign: "right", minWidth: 130 }}>
+                      <div style={{ fontSize: 16, fontWeight: 800, color: "#111827" }}>
+                        {currency} {money(totalAmt)}
+                      </div>
+                      <div style={{ fontSize: 11, color: "#6b7280" }}>
+                        {(po.items || []).length} item{(po.items || []).length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        onClick={() => handleEditPO(po, origIdx)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        ✏️ Edit
+                      </button>
+                      <button
+                        onClick={() => handleDuplicatePO(po)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        📋 Duplicate
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const theme = getPoTheme(po.poThemeId || poThemeId);
+                          await theme.pdf({
+                            ...po,
+                            logo,
+                            signature,
+                            stamp,
+                            logoWidth,
+                            logoHeight,
+                            sigWidth,
+                            sigHeight,
+                            stampWidth,
+                            stampHeight,
+                          });
+                          showToast("Purchase Order PDF downloaded!");
+                        }}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 700, border: "none", borderRadius: 6, background: "#1c1c1c", color: "#fff", cursor: "pointer" }}
+                      >
+                        ⬇ PDF
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete Purchase Order "${po.meta?.invoiceNo || "DRAFT"}"?`)) {
+                            handleDeletePO(origIdx);
+                          }
+                        }}
+                        style={{ padding: "7px 10px", fontSize: 12, fontWeight: 600, border: "1px solid #fecaca", borderRadius: 6, background: "#fef2f2", color: "#b91c1c", cursor: "pointer" }}
+                        title="Delete Purchase Order"
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!showLogHistory && !quickEntryMode && showSOHistory && (
+        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "32px 24px" }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
+              marginBottom: 24,
+            }}
+          >
+            <div>
+              <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900, letterSpacing: "-0.5px", color: "#1c1c1c" }}>
+                Sales Orders
+              </h1>
+              <p style={{ margin: "4px 0 0", fontSize: 13, color: "#666" }}>
+                Create, manage, edit, duplicate, and download your Sales Orders.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              {showSOSearch && (
+                <input
+                  type="text"
+                  placeholder="Search SOs, buyers, ports..."
+                  value={soSearchQuery}
+                  onChange={(e) => setSoSearchQuery(e.target.value)}
+                  style={{
+                    padding: "8px 12px",
+                    fontSize: 13,
+                    border: "1px solid #1c1c1c",
+                    borderRadius: 8,
+                    outline: "none",
+                    width: 210,
+                  }}
+                  autoFocus
+                />
+              )}
+              <button
+                onClick={() => {
+                  setShowSOSearch(!showSOSearch);
+                  if (showSOSearch) setSoSearchQuery("");
+                }}
+                style={{
+                  padding: "8px 10px",
+                  fontSize: 14,
+                  border: "1px solid #1c1c1c",
+                  borderRadius: 8,
+                  background: showSOSearch ? "#1c1c1c" : "#fff",
+                  color: showSOSearch ? "#fff" : "#1c1c1c",
+                  cursor: "pointer",
+                }}
+                title="Search Sales Orders"
+              >
+                🔍
+              </button>
+              <button
+                onClick={navigateToInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📄 Invoices
+              </button>
+              <button
+                onClick={navigateToPurchaseOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#991b1b",
+                  cursor: "pointer",
+                }}
+              >
+                🛒 Purchase Orders
+              </button>
+              <button
+                onClick={navigateToLogHistory}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📜 Log History
+              </button>
+              <ManagementMenu
+                uid={user?.uid || ""}
+                sellers={seller}
+                setSellers={setSeller}
+                setBuyer={setBuyer}
+                onPackingListClick={navigateToPacking}
+                onInvoiceListClick={navigateToInvoices}
+                onPurchaseOrderClick={navigateToPurchaseOrders}
+                onSalesOrderClick={navigateToSalesOrders}
+                onProformaInvoiceClick={navigateToProformaInvoices}
+                onLogHistoryClick={navigateToLogHistory}
+                onDataChange={() => setSyncCounter((c) => c + 1)}
+              />
+              <button
+                onClick={() => {
+                  resetForNewDocument("so");
+                  setShowSOHistory(false);
+                  setShowPOHistory(false);
+                  setShowHistory(false);
+                  setShowPackingHistory(false);
+                  setIsPackingMode(false);
+                  setIsPOMode(false);
+                  setIsSOMode(true);
+                }}
+                style={{
+                  padding: "10px 20px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#065f46",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + New Sales Order
+              </button>
+            </div>
+          </div>
+
+          {soHistory.length > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
+              <div style={{ fontSize: 13, color: "#666", fontWeight: 600 }}>
+                Showing {processedSOs.length} of {soHistory.length} Sales Order{soHistory.length === 1 ? "" : "s"}
+              </div>
+              <select
+                value={soSort}
+                onChange={(e) => setSoSort(e.target.value)}
+                style={{ padding: "7px 12px", fontSize: 12, borderRadius: 7, border: "1px solid #d1d5db", background: "#fff", fontWeight: 600 }}
+              >
+                <option value="latest_created">Sort: Latest Created</option>
+                <option value="oldest_created">Sort: Oldest Created</option>
+                <option value="latest_so_date">Sort: Latest SO Date</option>
+                <option value="oldest_so_date">Sort: Oldest SO Date</option>
+              </select>
+            </div>
+          )}
+
+          {soHistory.length === 0 ? (
+            <div
+              style={{
+                background: "#fff",
+                borderRadius: 12,
+                padding: "60px 24px",
+                textAlign: "center",
+                border: "1px solid #e5e7eb",
+              }}
+            >
+              <div style={{ fontSize: 40, marginBottom: 12 }}>📋</div>
+              <div style={{ fontSize: 17, fontWeight: 700, color: "#1c1c1c", marginBottom: 6 }}>
+                No Sales Orders yet
+              </div>
+              <div style={{ fontSize: 13, color: "#666", marginBottom: 20 }}>
+                Create your first professional Sales Order with themes, shipment details, terms, and bank details.
+              </div>
+              <button
+                onClick={() => {
+                  resetForNewDocument("so");
+                  setShowSOHistory(false);
+                  setIsSOMode(true);
+                  setIsPOMode(false);
+                  setIsPackingMode(false);
+                }}
+                style={{
+                  padding: "10px 22px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#065f46",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + Create Sales Order
+              </button>
+            </div>
+          ) : processedSOs.length === 0 ? (
+            <div style={{ background: "#fff", borderRadius: 12, padding: 40, textAlign: "center", border: "1px solid #e5e7eb", color: "#666" }}>
+              No Sales Orders match "{soSearchQuery}".
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 12 }}>
+              {processedSOs.map((so, idx) => {
+                const origIdx = soHistory.indexOf(so);
+                const totalAmt = (so.items || []).reduce(
+                  (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+                  0
+                );
+                const currency = (so.meta?.currency || "USD").toUpperCase();
+                return (
+                  <div
+                    key={(so.meta?.invoiceNo || "so") + "_" + idx}
+                    style={{
+                      background: "#fff",
+                      border: "1px solid #e5e7eb",
+                      borderRadius: 10,
+                      padding: "16px 20px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 14,
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                    }}
+                  >
+                    <div style={{ minWidth: 220, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 15, fontWeight: 800, color: "#065f46" }}>
+                          SO #{so.meta?.invoiceNo || "DRAFT"}
+                        </span>
+                        {so.meta?.refNo && (
+                          <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 99, background: "#f3f4f6", color: "#374151" }}>
+                            Cust PO: {so.meta.refNo}
+                          </span>
+                        )}
+                        {so.soDetails?.deliveryTerms && (
+                          <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 8px", borderRadius: 99, background: "#ecfdf5", color: "#065f46" }}>
+                            {so.soDetails.deliveryTerms}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: "#111827", marginTop: 4 }}>
+                        {so.buyer?.name || "Unnamed Buyer / Customer"}
+                      </div>
+                      <div style={{ fontSize: 12, color: "#6b7280", marginTop: 3 }}>
+                        SO Date: {fmtDate(so.meta?.date) || "—"}
+                        {so.soDetails?.portOfLoading || so.soDetails?.portOfDischarge
+                          ? `  ·  ${so.soDetails?.portOfLoading || "?"} → ${so.soDetails?.portOfDischarge || "?"}`
+                          : ""}
+                        {so.savedAt ? `  ·  Saved ${new Date(so.savedAt).toLocaleDateString()}` : ""}
+                      </div>
+                    </div>
+
+                    <div style={{ textAlign: "right", minWidth: 130 }}>
+                      <div style={{ fontSize: 16, fontWeight: 800, color: "#111827" }}>
+                        {currency} {money(totalAmt)}
+                      </div>
+                      <div style={{ fontSize: 11, color: "#6b7280" }}>
+                        {(so.items || []).length} item{(so.items || []).length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        onClick={() => handleEditSO(so, origIdx)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        ✏️ Edit
+                      </button>
+                      <button
+                        onClick={() => handleDuplicateSO(so)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        📋 Duplicate
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const theme = getSoTheme(so.soThemeId || soThemeId);
+                          await theme.pdf({
+                            ...so,
+                            logo,
+                            signature,
+                            stamp,
+                            logoWidth,
+                            logoHeight,
+                            sigWidth,
+                            sigHeight,
+                            stampWidth,
+                            stampHeight,
+                          });
+                          showToast("Sales Order PDF downloaded!");
+                        }}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 700, border: "none", borderRadius: 6, background: "#1c1c1c", color: "#fff", cursor: "pointer" }}
+                      >
+                        ⬇ PDF
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete Sales Order "${so.meta?.invoiceNo || "DRAFT"}"?`)) {
+                            handleDeleteSO(origIdx);
+                          }
+                        }}
+                        style={{ padding: "7px 10px", fontSize: 12, fontWeight: 600, border: "1px solid #fecaca", borderRadius: 6, background: "#fef2f2", color: "#b91c1c", cursor: "pointer" }}
+                        title="Delete Sales Order"
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!showLogHistory && !quickEntryMode && showPIHistory && (
+        <div style={{ maxWidth: 1120, margin: "0 auto", padding: "32px 24px" }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 12,
+              marginBottom: 24,
+            }}
+          >
+            <div>
+              <h1 style={{ margin: 0, fontSize: 28, fontWeight: 900, letterSpacing: "-0.5px", color: "#1c1c1c" }}>
+                Proforma Invoices
+              </h1>
+              <p style={{ margin: "4px 0 0", fontSize: 13, color: "#666" }}>
+                Create, manage, edit, duplicate, and download your Proforma Invoices.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              {showPISearch && (
+                <input
+                  type="text"
+                  placeholder="Search PIs, buyers, items..."
+                  value={piSearchQuery}
+                  onChange={(e) => setPiSearchQuery(e.target.value)}
+                  style={{
+                    padding: "8px 12px",
+                    fontSize: 13,
+                    border: "1px solid #1c1c1c",
+                    borderRadius: 8,
+                    outline: "none",
+                    width: 210,
+                  }}
+                  autoFocus
+                />
+              )}
+              <button
+                onClick={() => {
+                  setShowPISearch(!showPISearch);
+                  if (showPISearch) setPiSearchQuery("");
+                }}
+                style={{
+                  padding: "8px 10px",
+                  fontSize: 14,
+                  border: "1px solid #1c1c1c",
+                  borderRadius: 8,
+                  background: showPISearch ? "#1c1c1c" : "#fff",
+                  color: showPISearch ? "#fff" : "#1c1c1c",
+                  cursor: "pointer",
+                }}
+                title="Search Proforma Invoices"
+              >
+                🔍
+              </button>
+              <button
+                onClick={navigateToInvoices}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📄 Invoices
+              </button>
+              <button
+                onClick={navigateToPurchaseOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#991b1b",
+                  cursor: "pointer",
+                }}
+              >
+                🛒 POs
+              </button>
+              <button
+                onClick={navigateToSalesOrders}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#065f46",
+                  cursor: "pointer",
+                }}
+              >
+                📋 SOs
+              </button>
+              <button
+                onClick={navigateToLogHistory}
+                style={{
+                  padding: "8px 14px",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: "1px solid #d1d5db",
+                  borderRadius: 8,
+                  background: "#fff",
+                  color: "#1c1c1c",
+                  cursor: "pointer",
+                }}
+              >
+                📜 Log History
+              </button>
+              <ManagementMenu
+                uid={user?.uid || ""}
+                sellers={seller}
+                setSellers={setSeller}
+                setBuyer={setBuyer}
+                onPackingListClick={navigateToPacking}
+                onInvoiceListClick={navigateToInvoices}
+                onPurchaseOrderClick={navigateToPurchaseOrders}
+                onSalesOrderClick={navigateToSalesOrders}
+                onProformaInvoiceClick={navigateToProformaInvoices}
+                onLogHistoryClick={navigateToLogHistory}
+                onDataChange={() => setSyncCounter((c) => c + 1)}
+              />
+              <button
+                onClick={() => {
+                  resetForNewDocument("pi");
+                  setShowPIHistory(false);
+                  setShowSOHistory(false);
+                  setShowPOHistory(false);
+                  setShowHistory(false);
+                  setShowPackingHistory(false);
+                  setIsPackingMode(false);
+                  setIsPOMode(false);
+                  setIsSOMode(false);
+                  setIsPIMode(true);
+                }}
+                style={{
+                  padding: "10px 20px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#1e3a8a",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + New Proforma Invoice
+              </button>
+            </div>
+          </div>
+
+          {piHistory.length > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, gap: 12, flexWrap: "wrap" }}>
+              <div style={{ fontSize: 13, color: "#666", fontWeight: 600 }}>
+                Showing {processedPIs.length} of {piHistory.length} Proforma Invoice{piHistory.length === 1 ? "" : "s"}
+              </div>
+              <select
+                value={piSort}
+                onChange={(e) => setPiSort(e.target.value)}
+                style={{ padding: "7px 12px", fontSize: 12, borderRadius: 7, border: "1px solid #d1d5db", background: "#fff", fontWeight: 600 }}
+              >
+                <option value="latest_created">Sort: Latest Created</option>
+                <option value="oldest_created">Sort: Oldest Created</option>
+                <option value="latest_pi_date">Sort: Latest Issue Date</option>
+                <option value="oldest_pi_date">Sort: Oldest Issue Date</option>
+              </select>
+            </div>
+          )}
+
+          {piHistory.length === 0 ? (
+            <div
+              style={{
+                background: "#fff",
+                borderRadius: 12,
+                padding: "60px 24px",
+                textAlign: "center",
+                border: "1px solid #e5e7eb",
+              }}
+            >
+              <div style={{ fontSize: 40, marginBottom: 12 }}>📑</div>
+              <div style={{ fontSize: 17, fontWeight: 700, color: "#1c1c1c", marginBottom: 6 }}>
+                No Proforma Invoices yet
+              </div>
+              <div style={{ fontSize: 13, color: "#666", marginBottom: 20 }}>
+                Create your first professional Proforma Invoice with themes, terms &amp; instructions, and bank details.
+              </div>
+              <button
+                onClick={() => {
+                  resetForNewDocument("pi");
+                  setShowPIHistory(false);
+                  setIsPIMode(true);
+                  setIsSOMode(false);
+                  setIsPOMode(false);
+                  setIsPackingMode(false);
+                }}
+                style={{
+                  padding: "10px 22px",
+                  fontSize: 13,
+                  fontWeight: 700,
+                  border: "none",
+                  borderRadius: 8,
+                  background: "#1e3a8a",
+                  color: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                + Create Proforma Invoice
+              </button>
+            </div>
+          ) : processedPIs.length === 0 ? (
+            <div style={{ background: "#fff", borderRadius: 12, padding: 40, textAlign: "center", border: "1px solid #e5e7eb", color: "#666" }}>
+              No Proforma Invoices match "{piSearchQuery}".
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: 12 }}>
+              {processedPIs.map((pi, idx) => {
+                const origIdx = piHistory.indexOf(pi);
+                const totalAmt = (pi.items || []).reduce(
+                  (s, it) => s + (parseFloat(it?.qty) || 0) * (parseFloat(it?.rate) || 0),
+                  0
+                );
+                const currency = (pi.meta?.currency || "SAR").toUpperCase();
+                return (
+                  <div
+                    key={(pi.meta?.invoiceNo || "pi") + "_" + idx}
+                    style={{
+                      background: "#fff",
+                      border: "1px solid #e5e7eb",
+                      borderRadius: 10,
+                      padding: "16px 20px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 14,
+                      boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
+                    }}
+                  >
+                    <div style={{ minWidth: 220, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 15, fontWeight: 800, color: "#1e3a8a" }}>
+                          PI #{pi.meta?.invoiceNo || "DRAFT"}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: "#111827", marginTop: 4 }}>
+                        {pi.buyer?.name || "Unnamed Buyer"}
+                      </div>
+                      <div style={{ fontSize: 12, color: "#6b7280", marginTop: 3 }}>
+                        Issue Date: {fmtDate(pi.meta?.date) || "—"}
+                        {pi.savedAt ? `  ·  Saved ${new Date(pi.savedAt).toLocaleDateString()}` : ""}
+                      </div>
+                    </div>
+
+                    <div style={{ textAlign: "right", minWidth: 130 }}>
+                      <div style={{ fontSize: 16, fontWeight: 800, color: "#111827" }}>
+                        {currency} {money(totalAmt)}
+                      </div>
+                      <div style={{ fontSize: 11, color: "#6b7280" }}>
+                        {(pi.items || []).length} item{(pi.items || []).length === 1 ? "" : "s"}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        onClick={() => handleEditPI(pi, origIdx)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        ✏️ Edit
+                      </button>
+                      <button
+                        onClick={() => handleDuplicatePI(pi)}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 600, border: "1px solid #d1d5db", borderRadius: 6, background: "#fff", cursor: "pointer" }}
+                      >
+                        📋 Duplicate
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const theme = getPiTheme(pi.piThemeId || piThemeId);
+                          await theme.pdf({
+                            ...pi,
+                            logo,
+                            signature,
+                            stamp,
+                            logoWidth,
+                            logoHeight,
+                            sigWidth,
+                            sigHeight,
+                            stampWidth,
+                            stampHeight,
+                          });
+                          showToast("Proforma Invoice PDF downloaded!");
+                        }}
+                        style={{ padding: "7px 12px", fontSize: 12, fontWeight: 700, border: "none", borderRadius: 6, background: "#1c1c1c", color: "#fff", cursor: "pointer" }}
+                      >
+                        ⬇ PDF
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Delete Proforma Invoice "${pi.meta?.invoiceNo || "DRAFT"}"?`)) {
+                            handleDeletePI(origIdx);
+                          }
+                        }}
+                        style={{ padding: "7px 10px", fontSize: 12, fontWeight: 600, border: "1px solid #fecaca", borderRadius: 6, background: "#fef2f2", color: "#b91c1c", cursor: "pointer" }}
+                        title="Delete Proforma Invoice"
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!showLogHistory && !quickEntryMode && !showHistory && !showPackingHistory && !showPOHistory && !showSOHistory && !showPIHistory && (
         <div
           className="app-layout"
           style={{
@@ -3616,10 +5849,16 @@ export default function App() {
               >
                 📜 Logs
               </button>
-              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={() => { setShowPackingHistory(true); setShowHistory(false); setIsPackingMode(true); }} onInvoiceListClick={() => { setShowHistory(true); setShowPackingHistory(false); setIsPackingMode(false); }} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
+              <ManagementMenu uid={user?.uid || ""} sellers={seller} setSellers={setSeller} setBuyer={setBuyer} onPackingListClick={navigateToPacking} onInvoiceListClick={navigateToInvoices} onPurchaseOrderClick={navigateToPurchaseOrders} onSalesOrderClick={navigateToSalesOrders} onProformaInvoiceClick={navigateToProformaInvoices} onLogHistoryClick={navigateToLogHistory} onDataChange={() => setSyncCounter((c) => c + 1)} />
               <button
                 onClick={() => {
-                  if (isPackingMode) {
+                  if (isPIMode) {
+                    setShowPIHistory(true);
+                  } else if (isSOMode) {
+                    setShowSOHistory(true);
+                  } else if (isPOMode) {
+                    setShowPOHistory(true);
+                  } else if (isPackingMode) {
                     setShowPackingHistory(true);
                   } else {
                     setShowHistory(true);
@@ -3633,15 +5872,122 @@ export default function App() {
                   borderRadius: 5,
                   background: "#fff",
                 }}
-                title={isPackingMode ? "Packing Lists" : "Invoices List"}
+                title={isPIMode ? "Proforma Invoices" : isSOMode ? "Sales Orders" : isPOMode ? "Purchase Orders" : isPackingMode ? "Packing Lists" : "Invoices List"}
               >
-                📋 {isPackingMode ? "Packing Lists" : "Invoices List"}
+                📋 {isPIMode ? "Proforma Invoices" : isSOMode ? "Sales Orders" : isPOMode ? "Purchase Orders" : isPackingMode ? "Packing Lists" : "Invoices List"}
               </button>
               {/* Logout moved to menu */}
             </div>
           </div>
 
           <Section title="Theme">
+            {isPIMode ? (
+              <>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 6 }}>
+                  Proforma Invoice Theme
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {PI_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => selectPiTheme(t.id)}
+                      title={`Use "${t.name}" for the Proforma Invoice preview & PDF`}
+                      style={{
+                        padding: "8px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        textAlign: "left",
+                        border: piThemeId === t.id ? "2px solid #1e3a8a" : "1px solid #d4d4d4",
+                        borderRadius: 8,
+                        background: piThemeId === t.id ? "#eff6ff" : "#fff",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ display: "flex", borderRadius: 4, overflow: "hidden", border: "1px solid #ddd", flexShrink: 0 }}>
+                        <span style={{ width: 14, height: 18, background: t.swatch[0] }} />
+                        <span style={{ width: 14, height: 18, background: t.swatch[1] }} />
+                      </span>
+                      <span style={{ lineHeight: 1.25 }}>{t.name}</span>
+                      {piThemeId === t.id && <span style={{ marginLeft: "auto", color: "#1e3a8a", fontWeight: 800 }}>✓</span>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : isSOMode ? (
+              <>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 6 }}>
+                  Sales Order Theme
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {SO_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => selectSoTheme(t.id)}
+                      title={`Use "${t.name}" for the Sales Order preview & PDF`}
+                      style={{
+                        padding: "8px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        textAlign: "left",
+                        border: soThemeId === t.id ? "2px solid #065f46" : "1px solid #d4d4d4",
+                        borderRadius: 8,
+                        background: soThemeId === t.id ? "#ecfdf5" : "#fff",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ display: "flex", borderRadius: 4, overflow: "hidden", border: "1px solid #ddd", flexShrink: 0 }}>
+                        <span style={{ width: 14, height: 18, background: t.swatch[0] }} />
+                        <span style={{ width: 14, height: 18, background: t.swatch[1] }} />
+                      </span>
+                      <span style={{ lineHeight: 1.25 }}>{t.name}</span>
+                      {soThemeId === t.id && <span style={{ marginLeft: "auto", color: "#065f46", fontWeight: 800 }}>✓</span>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : isPOMode ? (
+              <>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 6 }}>
+                  Purchase Order Theme
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {PO_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => selectPoTheme(t.id)}
+                      title={`Use "${t.name}" for the Purchase Order preview & PDF`}
+                      style={{
+                        padding: "8px 10px",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        textAlign: "left",
+                        border: poThemeId === t.id ? "2px solid #991b1b" : "1px solid #d4d4d4",
+                        borderRadius: 8,
+                        background: poThemeId === t.id ? "#fef2f2" : "#fff",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ display: "flex", borderRadius: 4, overflow: "hidden", border: "1px solid #ddd", flexShrink: 0 }}>
+                        <span style={{ width: 14, height: 18, background: t.swatch[0] }} />
+                        <span style={{ width: 14, height: 18, background: t.swatch[1] }} />
+                      </span>
+                      <span style={{ lineHeight: 1.25 }}>{t.name}</span>
+                      {poThemeId === t.id && <span style={{ marginLeft: "auto", color: "#991b1b", fontWeight: 800 }}>✓</span>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
             <div style={{ fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 6 }}>
               Invoice Theme
             </div>
@@ -3709,6 +6055,8 @@ export default function App() {
             <div style={{ fontSize: 10.5, color: "#888", marginTop: 10, lineHeight: 1.5 }}>
               The preview &amp; downloaded PDF update instantly. <b>Classic</b> remains the default theme — nothing about it has changed.
             </div>
+              </>
+            )}
           </Section>
 
           <Section title="Header">
@@ -3969,7 +6317,7 @@ export default function App() {
 
             <div style={{ marginTop: 12, padding: "8px", border: "1px solid #e8e8e8", borderRadius: 6, background: "#fafafa" }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: "#555", marginBottom: 6 }}>
-                {isPackingMode ? "Document Heading:" : "Invoice Heading:"}
+                {isPIMode || isSOMode || isPOMode || isPackingMode ? "Document Heading:" : "Invoice Heading:"}
               </div>
               <div style={{ marginBottom: 6 }}>
                 {isPackingMode ? (
@@ -3978,6 +6326,14 @@ export default function App() {
                     disabled
                     value="PACKING LIST"
                     style={{ display: "block", width: "100%", padding: "5px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 4, boxSizing: "border-box", background: "#eee", cursor: "not-allowed" }}
+                  />
+                ) : isPOMode || isSOMode || isPIMode ? (
+                  <input
+                    type="text"
+                    value={titleText}
+                    onChange={(e) => setTitleText(e.target.value)}
+                    placeholder={isPIMode ? "PROFORMA INVOICE" : isSOMode ? "SALES ORDER" : "PURCHASE ORDER"}
+                    style={{ display: "block", width: "100%", padding: "5px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 4, boxSizing: "border-box" }}
                   />
                 ) : (
                   <>
@@ -4111,6 +6467,56 @@ export default function App() {
             );
           })()}
 
+          {isPIMode ? (
+            <Section title="Proforma Invoice Details">
+              {field("Invoice No", meta.invoiceNo, (v) => setMeta({ ...meta, invoiceNo: v }), "e.g. PI/GC/192/26-27")}
+              {dateField("Issue Date", meta.date, (v) => setMeta({ ...meta, date: v }))}
+              <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  {field("Currency", meta.currency, (v) => setMeta({ ...meta, currency: v.toUpperCase() }), "SAR", true, "dl-currency")}
+                </div>
+                <div style={{ flex: 1 }}>
+                  {field("Qty Unit", piDetails.qtyUnit, (v) => setPiDetails({ ...piDetails, qtyUnit: v }), "MTS", true, "dl-qtyUnits")}
+                </div>
+              </div>
+              {field("Rate Unit Label (optional)", piDetails.rateUnit, (v) => setPiDetails({ ...piDetails, rateUnit: v }), `${(meta.currency || "SAR").toUpperCase()} / MT`)}
+              {textArea("Amount In Words (optional override)", meta.amountInWords, (v) => setMeta({ ...meta, amountInWords: v }), "", "Auto-calculated if left blank")}
+            </Section>
+          ) : isSOMode ? (
+            <Section title="Sales Order Details">
+              {field("SO Number", meta.invoiceNo, (v) => setMeta({ ...meta, invoiceNo: v }), "e.g. SO-00125")}
+              {dateField("SO Date", meta.date, (v) => setMeta({ ...meta, date: v }))}
+              {field("Customer PO No.", meta.refNo || "", (v) => setMeta({ ...meta, refNo: v }), "e.g. PO-9981")}
+              {dateField("Customer PO Date", meta.poDate || "", (v) => setMeta({ ...meta, poDate: v }))}
+              <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  {field("Currency", meta.currency, (v) => setMeta({ ...meta, currency: v.toUpperCase() }), "USD", true, "dl-currency")}
+                </div>
+                <div style={{ flex: 1 }}>
+                  {field("Qty Unit", soDetails.qtyUnit, (v) => setSoDetails({ ...soDetails, qtyUnit: v }), "MTS", true, "dl-qtyUnits")}
+                </div>
+              </div>
+              {field("Unit Rate Label (optional)", soDetails.rateUnit, (v) => setSoDetails({ ...soDetails, rateUnit: v }), `${(meta.currency || "USD").toUpperCase()}/MT`)}
+              {textArea("Amount In Words (optional override)", meta.amountInWords, (v) => setMeta({ ...meta, amountInWords: v }), "", "Auto-calculated if left blank")}
+            </Section>
+          ) : isPOMode ? (
+            <Section title="Purchase Order Details">
+              {field("PO Number", meta.invoiceNo, (v) => setMeta({ ...meta, invoiceNo: v }), "e.g. 00878")}
+              {dateField("PO Date", meta.date, (v) => setMeta({ ...meta, date: v }))}
+              {field("Ref. PI No.", meta.refNo || "", (v) => setMeta({ ...meta, refNo: v }), "e.g. PI/GC/192/26-27")}
+              {dateField("Ref. PI Date", meta.poDate || "", (v) => setMeta({ ...meta, poDate: v }))}
+              <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ flex: 1 }}>
+                  {field("Currency", meta.currency, (v) => setMeta({ ...meta, currency: v.toUpperCase() }), "SAR", true, "dl-currency")}
+                </div>
+                <div style={{ flex: 1 }}>
+                  {field("Qty Unit", poDetails.qtyUnit, (v) => setPoDetails({ ...poDetails, qtyUnit: v }), "MTS", true, "dl-qtyUnits")}
+                </div>
+              </div>
+              {field("Unit Rate Label (optional)", poDetails.rateUnit, (v) => setPoDetails({ ...poDetails, rateUnit: v }), `${(meta.currency || "SAR").toUpperCase()}/MT`)}
+              {textArea("Amount In Words (optional override)", meta.amountInWords, (v) => setMeta({ ...meta, amountInWords: v }), "", "Auto-calculated if left blank")}
+            </Section>
+          ) : (
           <Section title="Invoice details">
             {field(isPackingMode ? "Packing Ref No" : "Invoice No", meta.invoiceNo, (v) =>
               setMeta({ ...meta, invoiceNo: v })
@@ -4160,8 +6566,9 @@ export default function App() {
               setMeta({ ...meta, amountInWords: v })
             , "", autoWords)}
           </Section>
+          )}
 
-          <Section title="Seller">
+          <Section title={isPIMode || isSOMode ? "Our Company (Seller)" : isPOMode ? "Our Company (Buyer)" : "Seller"}>
             {field("Name", seller.name, (v) =>
               setSeller({ ...seller, name: v })
             , "", false, null, true)}
@@ -4182,7 +6589,7 @@ export default function App() {
             , "", false, null, true)}
           </Section>
 
-          <Section title="Buyer / Consignee">
+          <Section title={isPIMode ? "Invoice To (Buyer)" : isSOMode ? "Buyer / Customer" : isPOMode ? "Vendor / Supplier" : "Buyer / Consignee"}>
             <CustomerDropdown value={buyer.name} onChange={(v) => setBuyer({ ...buyer, name: v })}
               onSelect={(c) => setBuyer(partyFrom(c))}
               onAddNew={() => { const btn = document.querySelector('button[title="Menu"]'); if(btn) btn.click(); setTimeout(() => { document.querySelectorAll('button').forEach(b => { if(b.textContent.includes('Manage Customers')) b.click(); }); }, 100); }} />
@@ -4227,6 +6634,7 @@ export default function App() {
             )}
           </Section>
 
+          {!isPOMode && !isSOMode && !isPIMode && (
           <Section title="Notify Party">
             <CustomerDropdown value={notifyParty.name} onChange={(v) => setNotifyParty({ ...notifyParty, name: v })}
               onSelect={(c) => setNotifyParty(partyFrom(c))}
@@ -4271,8 +6679,9 @@ export default function App() {
               setNotifyParty({ ...notifyParty, contact: v })
             )}
           </Section>
+          )}
 
-          {!isPackingMode && (
+          {!isPOMode && !isSOMode && !isPIMode && !isPackingMode && (
             <Section title="Marks and Numbers">
               {containers.length === 0 && (
                 <div style={{ fontSize: 11, color: "#888", marginBottom: 8, fontStyle: "italic" }}>
@@ -4339,7 +6748,343 @@ export default function App() {
           )}
 
 
-          {isPackingMode ? (
+          {isPIMode ? (
+            <>
+              <Section title="Items / Particulars">
+                {items.map((it, i) => (
+                  <div key={i} style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: 8, marginBottom: 8 }}>
+                    {textArea("Description", it.description, (v) => updateItem(i, "description", v), "dl-itemNames", "e.g. Plastic Scrap")}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ flex: 1 }}>
+                        {field(`Qty (${piDetails.qtyUnit || "MTS"})`, it.qty, (v) => updateItem(i, "qty", v), "100.00", true)}
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        {field(`Rate (${(meta.currency || "SAR").toUpperCase()})`, it.rate, (v) => updateItem(i, "rate", v), "1,400.00", true)}
+                      </div>
+                    </div>
+                    {items.length > 1 && (
+                      <button
+                        onClick={() => removeItem(i)}
+                        style={{ marginTop: 4, fontSize: 11, color: "#b3261e", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                      >
+                        ✕ Remove item
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  onClick={addItem}
+                  style={{ width: "100%", padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                >
+                  + Add Item
+                </button>
+              </Section>
+
+              <Section title={`Terms & Instructions (${piTerms.length})`}>
+                {piTerms.map((term, idx) => (
+                  <div key={idx} style={{ display: "flex", gap: 6, alignItems: "flex-start", marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", paddingTop: 7, minWidth: 18 }}>
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      value={term}
+                      onChange={(e) => {
+                        const next = [...piTerms];
+                        next[idx] = e.target.value;
+                        setPiTerms(next);
+                      }}
+                      style={{ flex: 1, padding: "6px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none" }}
+                    />
+                    <button
+                      onClick={() => setPiTerms(piTerms.filter((_, i) => i !== idx))}
+                      style={{ padding: "5px 8px", fontSize: 11, color: "#b3261e", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 5, cursor: "pointer" }}
+                      title="Remove term"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button
+                    onClick={() => setPiTerms([...piTerms, ""])}
+                    style={{ flex: 1, padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    + Add Term
+                  </button>
+                  <button
+                    onClick={() => setPiTerms(DEFAULT_PI_TERMS)}
+                    style={{ padding: "7px 10px", fontSize: 11, fontWeight: 600, background: "#fff", border: "1px solid #d4d4d4", borderRadius: 6, cursor: "pointer" }}
+                    title="Reset to default PI terms"
+                  >
+                    ↺ Defaults
+                  </button>
+                </div>
+              </Section>
+
+              <Section title="Bank Details">
+                {dlBanks && dlBanks.length > 0 && (
+                  <div style={{ marginBottom: 10 }}>
+                    <label style={{ fontSize: 11, color: "#6b6b6b", fontWeight: 600 }}>Quick Fill from Saved Banks</label>
+                    <select
+                      onChange={(e) => {
+                        const idx = e.target.value;
+                        if (idx !== "") {
+                          const selected = dlBanks[idx];
+                          setPiBank({
+                            bankName: selected.bankName || "",
+                            bankAddress: selected.address || "",
+                            accountNo: selected.accNo || "",
+                            swiftCode: selected.swift || "",
+                            iban: selected.iban || "",
+                          });
+                        }
+                      }}
+                      style={{ display: "block", width: "100%", marginTop: 3, padding: "7px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none", background: "#fff" }}
+                    >
+                      <option value="">-- Choose Saved Bank --</option>
+                      {dlBanks.map((bk, idx) => (
+                        <option key={idx} value={idx}>{bk.bankName} ({bk.iban || bk.accNo})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {field("Bank", piBank.bankName, (v) => setPiBank({ ...piBank, bankName: v }), "e.g. RIYAD BANK")}
+                {textArea("Address", piBank.bankAddress, (v) => setPiBank({ ...piBank, bankAddress: v }), "", "Branch / City / Country")}
+                {field("Account No.", piBank.accountNo, (v) => setPiBank({ ...piBank, accountNo: v }), "e.g. SA59 2000 ...")}
+                {field("SWIFT Code", piBank.swiftCode, (v) => setPiBank({ ...piBank, swiftCode: v }), "e.g. RIBLSARI")}
+                {field("IBAN", piBank.iban, (v) => setPiBank({ ...piBank, iban: v }), "e.g. SA59 2000 ...")}
+              </Section>
+            </>
+          ) : isSOMode ? (
+            <>
+              <Section title="Shipment &amp; Delivery Details">
+                {field("Delivery Terms", soDetails.deliveryTerms, (v) => setSoDetails({ ...soDetails, deliveryTerms: v }), "e.g. CIF Nhava Sheva")}
+                {field("Port of Loading", soDetails.portOfLoading, (v) => setSoDetails({ ...soDetails, portOfLoading: v }), "e.g. Jebel Ali", false, "dl-loading")}
+                {field("Port of Discharge", soDetails.portOfDischarge, (v) => setSoDetails({ ...soDetails, portOfDischarge: v }), "e.g. Mundra", false, "dl-finalDest")}
+                {field("Origin", soDetails.origin, (v) => setSoDetails({ ...soDetails, origin: v }), "e.g. UAE", false, "dl-origins")}
+                {field("Shipment", soDetails.shipment, (v) => setSoDetails({ ...soDetails, shipment: v }), "e.g. 2 × 40 ft HC Containers")}
+              </Section>
+
+              <Section title="Order Particulars">
+                {items.map((it, i) => (
+                  <div key={i} style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: 8, marginBottom: 8 }}>
+                    {textArea("Description of Goods", it.description, (v) => updateItem(i, "description", v), "dl-itemNames", "e.g. Aluminum Scrap")}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ flex: 1 }}>
+                        {field(`Qty (${soDetails.qtyUnit || "MTS"})`, it.qty, (v) => updateItem(i, "qty", v), "50.00", true)}
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        {field(`Unit Rate (${(meta.currency || "USD").toUpperCase()})`, it.rate, (v) => updateItem(i, "rate", v), "1,850.00", true)}
+                      </div>
+                    </div>
+                    {items.length > 1 && (
+                      <button
+                        onClick={() => removeItem(i)}
+                        style={{ marginTop: 4, fontSize: 11, color: "#b3261e", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                      >
+                        ✕ Remove item
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  onClick={addItem}
+                  style={{ width: "100%", padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                >
+                  + Add Item
+                </button>
+              </Section>
+
+              <Section title={`Terms & Conditions (${soTerms.length})`}>
+                {soTerms.map((term, idx) => (
+                  <div key={idx} style={{ display: "flex", gap: 6, alignItems: "flex-start", marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", paddingTop: 7, minWidth: 18 }}>
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      value={term}
+                      onChange={(e) => {
+                        const next = [...soTerms];
+                        next[idx] = e.target.value;
+                        setSoTerms(next);
+                      }}
+                      style={{ flex: 1, padding: "6px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none" }}
+                    />
+                    <button
+                      onClick={() => setSoTerms(soTerms.filter((_, i) => i !== idx))}
+                      style={{ padding: "5px 8px", fontSize: 11, color: "#b3261e", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 5, cursor: "pointer" }}
+                      title="Remove term"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button
+                    onClick={() => setSoTerms([...soTerms, ""])}
+                    style={{ flex: 1, padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    + Add Term
+                  </button>
+                  <button
+                    onClick={() => setSoTerms(DEFAULT_SO_TERMS)}
+                    style={{ padding: "7px 10px", fontSize: 11, fontWeight: 600, background: "#fff", border: "1px solid #d4d4d4", borderRadius: 6, cursor: "pointer" }}
+                    title="Reset to default SO terms"
+                  >
+                    ↺ Defaults
+                  </button>
+                </div>
+              </Section>
+
+              <Section title="Seller Bank Details">
+                {dlBanks && dlBanks.length > 0 && (
+                  <div style={{ marginBottom: 10 }}>
+                    <label style={{ fontSize: 11, color: "#6b6b6b", fontWeight: 600 }}>Quick Fill from Saved Banks</label>
+                    <select
+                      onChange={(e) => {
+                        const idx = e.target.value;
+                        if (idx !== "") {
+                          const selected = dlBanks[idx];
+                          setSoBank({
+                            bankName: selected.bankName || "",
+                            bankAddress: selected.address || "",
+                            accountNo: selected.iban || selected.accNo || "",
+                            swiftCode: selected.swift || "",
+                          });
+                        }
+                      }}
+                      style={{ display: "block", width: "100%", marginTop: 3, padding: "7px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none", background: "#fff" }}
+                    >
+                      <option value="">-- Choose Saved Bank --</option>
+                      {dlBanks.map((bk, idx) => (
+                        <option key={idx} value={idx}>{bk.bankName} ({bk.iban || bk.accNo})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {field("Bank Name", soBank.bankName, (v) => setSoBank({ ...soBank, bankName: v }), "e.g. EMIRATES NBD")}
+                {textArea("Bank Address", soBank.bankAddress, (v) => setSoBank({ ...soBank, bankAddress: v }), "", "Branch / City / Country")}
+                {field("Account No. / IBAN", soBank.accountNo, (v) => setSoBank({ ...soBank, accountNo: v }), "e.g. AE12 0260 ...")}
+                {field("SWIFT Code", soBank.swiftCode, (v) => setSoBank({ ...soBank, swiftCode: v }), "e.g. EBILAEAD")}
+              </Section>
+            </>
+          ) : isPOMode ? (
+            <>
+              <Section title="Shipment &amp; Delivery Details">
+                {field("Delivery Terms", poDetails.deliveryTerms, (v) => setPoDetails({ ...poDetails, deliveryTerms: v }), "e.g. CNF Karachi")}
+                {field("Port of Loading", poDetails.portOfLoading, (v) => setPoDetails({ ...poDetails, portOfLoading: v }), "e.g. Jeddah", false, "dl-loading")}
+                {field("Port of Discharge", poDetails.portOfDischarge, (v) => setPoDetails({ ...poDetails, portOfDischarge: v }), "e.g. Karachi", false, "dl-finalDest")}
+                {field("Origin", poDetails.origin, (v) => setPoDetails({ ...poDetails, origin: v }), "e.g. Saudi Arabia", false, "dl-origins")}
+                {field("Shipment", poDetails.shipment, (v) => setPoDetails({ ...poDetails, shipment: v }), "e.g. 4 × 40 ft HC Containers")}
+              </Section>
+
+              <Section title="Order Particulars">
+                {items.map((it, i) => (
+                  <div key={i} style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: 8, marginBottom: 8 }}>
+                    {textArea("Description of Goods", it.description, (v) => updateItem(i, "description", v), "dl-itemNames", "e.g. Plastic Scrap")}
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <div style={{ flex: 1 }}>
+                        {field(`Qty (${poDetails.qtyUnit || "MTS"})`, it.qty, (v) => updateItem(i, "qty", v), "100.00", true)}
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        {field(`Unit Rate (${(meta.currency || "SAR").toUpperCase()})`, it.rate, (v) => updateItem(i, "rate", v), "1,400.00", true)}
+                      </div>
+                    </div>
+                    {items.length > 1 && (
+                      <button
+                        onClick={() => removeItem(i)}
+                        style={{ marginTop: 4, fontSize: 11, color: "#b3261e", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                      >
+                        ✕ Remove item
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  onClick={addItem}
+                  style={{ width: "100%", padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                >
+                  + Add Item
+                </button>
+              </Section>
+
+              <Section title={`Terms & Instructions (${poTerms.length})`}>
+                {poTerms.map((term, idx) => (
+                  <div key={idx} style={{ display: "flex", gap: 6, alignItems: "flex-start", marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "#6b7280", paddingTop: 7, minWidth: 18 }}>
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      value={term}
+                      onChange={(e) => {
+                        const next = [...poTerms];
+                        next[idx] = e.target.value;
+                        setPoTerms(next);
+                      }}
+                      style={{ flex: 1, padding: "6px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none" }}
+                    />
+                    <button
+                      onClick={() => setPoTerms(poTerms.filter((_, i) => i !== idx))}
+                      style={{ padding: "5px 8px", fontSize: 11, color: "#b3261e", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 5, cursor: "pointer" }}
+                      title="Remove term"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  <button
+                    onClick={() => setPoTerms([...poTerms, ""])}
+                    style={{ flex: 1, padding: "7px", fontSize: 12, fontWeight: 600, background: "#f4f4f2", border: "1px dashed #bdbdbd", borderRadius: 6, cursor: "pointer" }}
+                  >
+                    + Add Term
+                  </button>
+                  <button
+                    onClick={() => setPoTerms(DEFAULT_PO_TERMS)}
+                    style={{ padding: "7px 10px", fontSize: 11, fontWeight: 600, background: "#fff", border: "1px solid #d4d4d4", borderRadius: 6, cursor: "pointer" }}
+                    title="Reset to default PO terms"
+                  >
+                    ↺ Defaults
+                  </button>
+                </div>
+              </Section>
+
+              <Section title="Supplier Bank Details">
+                {dlBanks && dlBanks.length > 0 && (
+                  <div style={{ marginBottom: 10 }}>
+                    <label style={{ fontSize: 11, color: "#6b6b6b", fontWeight: 600 }}>Quick Fill from Saved Banks</label>
+                    <select
+                      onChange={(e) => {
+                        const idx = e.target.value;
+                        if (idx !== "") {
+                          const selected = dlBanks[idx];
+                          setPoBank({
+                            bankName: selected.bankName || "",
+                            bankAddress: selected.address || "",
+                            accountNo: selected.iban || selected.accNo || "",
+                            swiftCode: selected.swift || "",
+                          });
+                        }
+                      }}
+                      style={{ display: "block", width: "100%", marginTop: 3, padding: "7px 8px", fontSize: 12, border: "1px solid #d4d4d4", borderRadius: 5, outline: "none", background: "#fff" }}
+                    >
+                      <option value="">-- Choose Saved Bank --</option>
+                      {dlBanks.map((bk, idx) => (
+                        <option key={idx} value={idx}>{bk.bankName} ({bk.iban || bk.accNo})</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {field("Bank Name", poBank.bankName, (v) => setPoBank({ ...poBank, bankName: v }), "e.g. RIYAD BANK")}
+                {textArea("Bank Address", poBank.bankAddress, (v) => setPoBank({ ...poBank, bankAddress: v }), "", "Branch / City / Country")}
+                {field("Account No. / IBAN", poBank.accountNo, (v) => setPoBank({ ...poBank, accountNo: v }), "e.g. SA59 2000 ...")}
+                {field("SWIFT Code", poBank.swiftCode, (v) => setPoBank({ ...poBank, swiftCode: v }), "e.g. RIBLSARI")}
+              </Section>
+            </>
+          ) : isPackingMode ? (
             <Section title="Packing Details">
               {packingItems.map((it, i) => (
                 <div key={i} style={{ border: "1px solid #e8e8e8", borderRadius: 6, padding: 8, marginBottom: 8 }}>
@@ -4454,7 +7199,7 @@ export default function App() {
             </Section>
           )}
 
-          {!isPackingMode && (
+          {!isPOMode && !isSOMode && !isPIMode && !isPackingMode && (
             <Section title="Bank details">
               {dlBanks && dlBanks.length > 0 && (
                 <div style={{ marginBottom: 12 }}>
@@ -4507,13 +7252,13 @@ export default function App() {
           {editingIndex !== null ? (
             <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
               <button
-                onClick={isPackingMode ? handleUpdatePackingList : handleUpdateInvoice}
-                style={{ flex: 1, padding: "10px", fontSize: 12, fontWeight: 700, color: "#fff", background: "#1a4fa0", border: "none", borderRadius: 7, cursor: "pointer" }}
+                onClick={isPIMode ? handleUpdatePI : isSOMode ? handleUpdateSO : isPOMode ? handleUpdatePO : isPackingMode ? handleUpdatePackingList : handleUpdateInvoice}
+                style={{ flex: 1, padding: "10px", fontSize: 12, fontWeight: 700, color: "#fff", background: isPIMode ? "#1e3a8a" : isSOMode ? "#065f46" : isPOMode ? "#991b1b" : "#1a4fa0", border: "none", borderRadius: 7, cursor: "pointer" }}
               >
-                🔄 Update {isPackingMode ? "Packing" : "Invoice"}
+                🔄 Update {isPIMode ? "PI" : isSOMode ? "SO" : isPOMode ? "PO" : isPackingMode ? "Packing" : "Invoice"}
               </button>
               <button
-                onClick={isPackingMode ? handleSavePackingList : () => {
+                onClick={isPIMode ? handleSavePI : isSOMode ? handleSaveSO : isPOMode ? handleSavePO : isPackingMode ? handleSavePackingList : () => {
                   const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp, titleText };
                   const saved = saveToHistory(data);
                   setHistory(loadHistory());
@@ -4527,7 +7272,7 @@ export default function App() {
             </div>
           ) : (
             <button
-              onClick={isPackingMode ? handleSavePackingList : () => {
+              onClick={isPIMode ? handleSavePI : isSOMode ? handleSaveSO : isPOMode ? handleSavePO : isPackingMode ? handleSavePackingList : () => {
                 const data = { seller, buyer, notifyParty, containers, meta, bank, items, vatPercent: parseFloat(vatPercent) || 0, advancePercent: parseFloat(advancePercent) || 0, logo, signature, stamp, titleText };
                 const saved = saveToHistory(data);
                 setHistory(loadHistory());
@@ -4535,11 +7280,11 @@ export default function App() {
                 setShowPackingPrompt(true);
               }}
               style={{ width: "100%", padding: "10px", fontSize: 12, fontWeight: 600, color: "#1c1c1c", background: "#fff", border: "1px solid #1c1c1c", borderRadius: 7, marginTop: 4, cursor: "pointer" }}>
-              💾 Save {isPackingMode ? "Packing List" : "Invoice"}
+              💾 Save {isPIMode ? "Proforma Invoice" : isSOMode ? "Sales Order" : isPOMode ? "Purchase Order" : isPackingMode ? "Packing List" : "Invoice"}
             </button>
           )}
           <button
-            onClick={isPackingMode ? handleDownloadPackingList : downloadPDF}
+            onClick={isPIMode ? handleDownloadPI : isSOMode ? handleDownloadSO : isPOMode ? handleDownloadPO : isPackingMode ? handleDownloadPackingList : downloadPDF}
             disabled={pdfBusy}
             style={{
               width: "100%",
@@ -4547,13 +7292,13 @@ export default function App() {
               fontSize: 13,
               fontWeight: 700,
               color: "#fff",
-              background: pdfBusy ? "#8a8a8a" : "#1c1c1c",
+              background: pdfBusy ? "#8a8a8a" : isPIMode ? "#1e3a8a" : isSOMode ? "#065f46" : isPOMode ? "#991b1b" : "#1c1c1c",
               border: "none",
               borderRadius: 7,
               marginTop: 6,
             }}
           >
-            {pdfBusy ? "Generating PDF…" : `⬇ Download ${isPackingMode ? "Packing List" : "PDF"}`}
+            {pdfBusy ? "Generating PDF…" : `⬇ Download ${isPIMode ? "Proforma Invoice" : isSOMode ? "Sales Order" : isPOMode ? "Purchase Order" : isPackingMode ? "Packing List" : "PDF"}`}
           </button>
           <button
             onClick={() => window.print()}
@@ -4601,7 +7346,67 @@ export default function App() {
             containerType: "inline-size",
           }}
         >
-          {!isPackingMode && invoiceThemeId !== "classic" ? (
+          {isPIMode ? (
+            <ActivePiThemePreview
+              seller={seller}
+              buyer={buyer}
+              meta={meta}
+              piDetails={piDetails}
+              items={items}
+              piTerms={piTerms}
+              piBank={piBank}
+              logo={logo}
+              signature={signature}
+              stamp={stamp}
+              logoWidth={logoWidth}
+              logoHeight={logoHeight}
+              sigWidth={sigWidth}
+              sigHeight={sigHeight}
+              stampWidth={stampWidth}
+              stampHeight={stampHeight}
+              titleText={titleText}
+            />
+          ) : isSOMode ? (
+            <ActiveSoThemePreview
+              seller={seller}
+              buyer={buyer}
+              meta={meta}
+              soDetails={soDetails}
+              items={items}
+              soTerms={soTerms}
+              soBank={soBank}
+              logo={logo}
+              signature={signature}
+              stamp={stamp}
+              logoWidth={logoWidth}
+              logoHeight={logoHeight}
+              sigWidth={sigWidth}
+              sigHeight={sigHeight}
+              stampWidth={stampWidth}
+              stampHeight={stampHeight}
+              titleText={titleText}
+            />
+          ) : isPOMode ? (
+            <ActivePoThemePreview
+              seller={seller}
+              buyer={buyer}
+              meta={meta}
+              poDetails={poDetails}
+              items={items}
+              poTerms={poTerms}
+              poBank={poBank}
+              logo={logo}
+              signature={signature}
+              stamp={stamp}
+              logoWidth={logoWidth}
+              logoHeight={logoHeight}
+              sigWidth={sigWidth}
+              sigHeight={sigHeight}
+              stampWidth={stampWidth}
+              stampHeight={stampHeight}
+              titleText={titleText}
+            />
+          ) : !isPackingMode && invoiceThemeId !== "classic" ? (
             <ActiveInvoiceThemePreview
               seller={seller}
               buyer={buyer}

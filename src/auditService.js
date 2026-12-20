@@ -108,7 +108,16 @@ export async function recordAuditLog({
         email: actorEmail,
         displayName: actorName,
       },
-      entityType: entityType === "Packing List" ? "Packing List" : "Invoice",
+      entityType:
+        entityType === "Packing List"
+          ? "Packing List"
+          : entityType === "Purchase Order"
+          ? "Purchase Order"
+          : entityType === "Sales Order"
+          ? "Sales Order"
+          : entityType === "Proforma Invoice"
+          ? "Proforma Invoice"
+          : "Invoice",
       entityId: cleanEntityId,
       status: ["Created", "Modified", "Deleted"].includes(status) ? status : "Modified",
       summary: computedSummary,
